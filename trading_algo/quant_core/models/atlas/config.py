@@ -30,7 +30,7 @@ class ATLASConfig:
     batch_size: int = 64
     grad_clip: float = 0.5
     bc_epochs: int = 10
-    bc_patience: int = 3
+    bc_patience: int = 5
 
     # PPO
     clip_eps: float = 0.2
