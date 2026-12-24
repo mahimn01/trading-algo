@@ -19,15 +19,12 @@ from trading_algo.quant_core.validation.pbo import PBOCalculator
 
 # ----------------------------------------------------------------- adversarial null
 
-def test_pbo_high_for_pure_noise_with_many_trials() -> None:
-    """If all strategies are statistical clones (pure noise) and we
-    selected the IS winner from a large pool, regression-to-the-mean
-    pushes the OOS rank below the IS rank -> PBO well above 0.5.
+def test_pbo_is_not_the_complement_on_a_known_sample() -> None:
+    """Regression test for the inverted formula. On this noise sample
+    PBO is 0.87, and the old implementation returned its complement, 0.13.
 
-    The prior buggy implementation returned the *complement* (~0.13);
-    this test pins that PBO is now correctly elevated. With N=50
-    trials and T=252 observations, empirical PBO is typically
-    0.7-0.95 across seeds.
+    The sample was picked because it is far from 0.5. Pure noise in
+    general averages about 0.5 (see the next test).
     """
     rng = np.random.default_rng(7)
     n_obs, n_strats = 252, 50
@@ -36,6 +33,21 @@ def test_pbo_high_for_pure_noise_with_many_trials() -> None:
     result = calc.calculate_multi_strategy(returns)
     assert result.pbo > 0.5
     assert result.pbo < 1.0
+
+
+def test_pbo_averages_half_on_pure_noise() -> None:
+    """With no skill anywhere, the in-sample winner is as likely to land in
+    the top half out of sample as in the bottom half. One sample can still
+    land almost anywhere, so only the average over many samples means much."""
+    calc = PBOCalculator(n_groups=8)
+    values = [
+        calc.calculate_multi_strategy(
+            np.random.default_rng(seed).standard_normal((252, 50)) * 0.01
+        ).pbo
+        for seed in range(40)
+    ]
+    assert np.mean(values) == pytest.approx(0.5, abs=0.1)
+    assert min(values) < 0.3 and max(values) > 0.7
 
 
 # ----------------------------------------------------------------- positive edge

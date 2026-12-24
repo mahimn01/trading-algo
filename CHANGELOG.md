@@ -158,8 +158,8 @@ codebase. ~3,000 LOC added (new modules + tests). 1054 → 1143 tests
   was returning `mean(logits < 0)` — the COMPLEMENT of canonical PBO
   (Bailey-Borwein-LdP-Zhu 2017). Strategies that should have failed
   the PBO < 0.5 gate were being approved. Now correctly computes
-  `mean(rank_OOS(best_IS) > N/2)`. With N=50 trials of pure noise the
-  bug reported PBO ~0.13 (looks fine) when truth is ~0.87 (overfit).
+  `mean(rank_OOS(best_IS) > N/2)`. On the noise sample in the tests the
+  bug reported PBO ~0.13 (looks fine) when the right answer is ~0.87.
   4 correctness tests.
 - `backtest_v2/engine.py` + `backtest_v2/models.py`: wire cost_model +
   ExecutionPolicy into the engine. New BacktestConfig fields:
