@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Lower 95% CI on annualised Sharpe | 0.3873 | > 0.3 | ✓ |
 | PBO (CSCV) | 0.5000 | < 0.5 | ✗ |
-| Deflated Sharpe | 4.7329 | > 0.95 | ✓ |
+| Deflated Sharpe | 0.5235 | > 0.95 | ✗ |
 | Walk-fwd 12m Sharpe > 0 | 100.0% | >= 75% | ✓ |
 | MinTRL (years) | 4.8403 | <= 9.88 | ✓ |
 | Cost-adjusted Sharpe | 0.7050 | > 0.3 | ✓ |

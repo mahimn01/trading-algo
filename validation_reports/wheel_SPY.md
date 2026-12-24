@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Lower 95% CI on annualised Sharpe | 0.0000 | > 0.3 | ✗ |
 | PBO (CSCV) | 1.0000 | < 0.5 | ✗ |
-| Deflated Sharpe | 0.0000 | > 0.95 | ✗ |
+| Deflated Sharpe | 0.5000 | > 0.95 | ✗ |
 | Cost-adjusted Sharpe | 0.0000 | > 0.3 | ✗ |
 
 **Status:** BLOCKED
