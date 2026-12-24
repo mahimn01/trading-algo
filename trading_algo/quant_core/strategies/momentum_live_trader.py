@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+from trading_algo.halt import is_halted
 from trading_algo.quant_core.strategies.pure_momentum import (
     PureMomentumStrategy, MomentumConfig, MomentumSignal
 )
@@ -351,6 +352,11 @@ class MomentumLiveTrader:
         logger.info(f"Equity: ${self._stats.current_equity:,.2f}, "
                    f"DD: {self._stats.current_drawdown:.2%}, "
                    f"Exposure: {self._stats.gross_exposure:.1%}")
+
+        # A rebalance counts as done even if its orders are refused, so wait out a halt.
+        if is_halted():
+            logger.warning("Trading is halted, so no rebalance")
+            return
 
         # 4. Check if rebalance needed
         if not self.should_rebalance():

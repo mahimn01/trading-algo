@@ -1908,6 +1908,8 @@ def cmd_place(args: argparse.Namespace) -> int:
             expiry=args.expiry, account=o.account,
             limit_price=args.limit_price, order_type=args.type, order_ref=o.orderRef,
         )
+        # The steps above can take a while, so look again right before sending.
+        assert_not_halted()
         trade = ib.placeOrder(c, o)
         ok = _wait_for_order_ack(ib, trade, timeout=float(args.wait_timeout))
         out = _order_dict(trade)
@@ -1960,6 +1962,8 @@ def cmd_combo(args: argparse.Namespace) -> int:
             symbol=args.symbol, account=o.account,
             limit_price=args.limit_price, order_type=args.type, order_ref=o.orderRef,
         )
+        # The steps above can take a while, so look again right before sending.
+        assert_not_halted()
         trade = ib.placeOrder(bag, o)
         ok = _wait_for_order_ack(ib, trade, timeout=float(args.wait_timeout))
         out = _order_dict(trade)

@@ -10,7 +10,7 @@ from trading_algo.market_data import MarketDataClient
 from trading_algo.orders import TradeIntent
 from trading_algo.persistence import SqliteStore
 from trading_algo.risk import RiskLimits, RiskManager
-from trading_algo.strategy.base import Strategy, StrategyContext
+from trading_algo.strategy.base import Strategy, StrategyContext, ask_strategy
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class Engine:
             while True:
                 try:
                     ctx = self._build_context()
-                    intents = self.strategy.on_tick(ctx)
+                    intents = ask_strategy(self.strategy, ctx)
                     self._handle_intents(ctx, intents)
                 except Exception as exc:
                     if _should_auto_halt(exc):
@@ -65,7 +65,7 @@ class Engine:
             self._run_id = self._store.start_run(self.config)
         try:
             ctx = ctx or self._build_context()
-            intents = self.strategy.on_tick(ctx)
+            intents = ask_strategy(self.strategy, ctx)
             self._handle_intents(ctx, intents)
         finally:
             self._md = None

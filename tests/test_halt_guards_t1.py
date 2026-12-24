@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import inspect
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -50,6 +50,33 @@ class TestIBKRToolWriteHandlers:
         fn = getattr(ibkr_tool, name)
         src = inspect.getsource(fn)
         assert "assert_not_halted" in src, f"{name} missing assert_not_halted()"
+
+
+    @pytest.mark.parametrize("argv", [
+        ["place", "--symbol", "AAPL"],
+        ["combo", "--symbol", "AAPL", "--legs", "BUY:1:1,SELL:2:1"],
+    ], ids=["place", "combo"])
+    def test_halt_that_starts_while_connecting(
+        self, argv: list[str], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from trading_algo import ibkr_tool
+        from trading_algo.halt import HaltActive, write_halt
+
+        ib = MagicMock()
+        ib.managedAccounts.return_value = ["DU1"]
+
+        def connect(args: argparse.Namespace) -> MagicMock:
+            write_halt(reason="test", by="pytest")
+            return ib
+
+        monkeypatch.setattr(ibkr_tool, "_connect", connect)
+        monkeypatch.setenv("TRADING_CONSTITUTION_REQUIRED", "false")
+        args = ibkr_tool.build_parser().parse_args(
+            [*argv, "--side", "BUY", "--qty", "1", "--type", "MKT", "--yes"]
+        )
+        with pytest.raises(HaltActive):
+            args.func(args)
+        ib.placeOrder.assert_not_called()
 
 
 class TestReadHandlersUnchanged:

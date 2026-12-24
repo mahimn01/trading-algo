@@ -17,7 +17,8 @@ Key properties:
   different flag name from `--yes` so an accidentally-replayed command
   can't lift the halt.
 
-Env: `TRADING_HALT_PATH` overrides `data/HALTED` for testing.
+The file is in the project folder, whichever folder a command starts in.
+Env: `TRADING_HALT_PATH` overrides it for testing.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_PATH = Path("data/HALTED")
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "HALTED"
 
 
 @dataclass(frozen=True)

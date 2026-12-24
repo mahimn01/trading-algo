@@ -14,6 +14,7 @@ from trading_algo.halt import (
     HaltState,
     assert_not_halted,
     clear_halt,
+    halt_path,
     is_halted,
     parse_duration,
     read_halt,
@@ -26,6 +27,13 @@ def halt_file(tmp_path, monkeypatch) -> Path:
     p = tmp_path / "HALTED"
     monkeypatch.setenv("TRADING_HALT_PATH", str(p))
     return p
+
+
+def test_the_file_is_the_same_from_every_folder(tmp_path, monkeypatch) -> None:
+    """Otherwise a halt wouldn't reach a program that was started somewhere else."""
+    monkeypatch.delenv("TRADING_HALT_PATH")
+    monkeypatch.chdir(tmp_path)
+    assert halt_path() == Path(__file__).resolve().parents[1] / "data" / "HALTED"
 
 
 class TestWriteReadClear:

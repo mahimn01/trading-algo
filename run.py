@@ -57,6 +57,7 @@ warnings.filterwarnings(
 from trading_algo.broker.ibkr import IBKRBroker
 from trading_algo.broker.base import OrderRequest
 from trading_algo.config import IBKRConfig
+from trading_algo.halt import is_halted
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orchestrator import (
     Orchestrator,
@@ -399,6 +400,11 @@ class OrchestratorAutoTrader:
             except Exception as e:
                 if "pacing" not in str(e).lower():
                     print(f"  Error updating {symbol}: {e}")
+
+        # The orchestrator records a trade when it signals one, even if the order is refused.
+        if is_halted():
+            self.log("WARNING", "Trading is halted, so no signals")
+            return signals
 
         # Generate signals for trading symbols only
         for symbol in self.symbols:
@@ -1273,9 +1279,14 @@ def _run_multi_strategy(args):
                     if "pacing" not in str(e).lower():
                         print(f"  Error updating {symbol}: {e}")
 
-            # Generate signals
+            # Generate signals. The strategies record a trade when they signal one,
+            # even if the order is refused, so a halt has to stop them here.
             ts_now = datetime.now()
-            signals = controller.generate_signals(trading_symbols, ts_now, account_value)
+            if is_halted():
+                print("  Trading is halted, so no signals")
+                signals = []
+            else:
+                signals = controller.generate_signals(trading_symbols, ts_now, account_value)
 
             if signals:
                 for sig in signals:

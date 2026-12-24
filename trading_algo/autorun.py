@@ -13,7 +13,7 @@ from trading_algo.market_data import MarketDataClient, MarketDataConfig
 from trading_algo.orders import TradeIntent
 from trading_algo.oms import OrderManager
 from trading_algo.risk import RiskLimits, RiskManager
-from trading_algo.strategy.base import Strategy, StrategyContext
+from trading_algo.strategy.base import Strategy, StrategyContext, ask_strategy
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class AutoRunner:
                 tick += 1
                 ctx = StrategyContext(now_epoch_s=time.time(), get_snapshot=md.get_snapshot)
                 self._ctx_snapshot_getter = ctx.get_snapshot
-                intents = list(self.strategy.on_tick(ctx))
+                intents = ask_strategy(self.strategy, ctx)
                 self._handle_intents(oms, intents)
                 self._ctx_snapshot_getter = None
 

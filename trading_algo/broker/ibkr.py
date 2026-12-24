@@ -41,6 +41,7 @@ from trading_algo.broker.base import (
     validate_order_request,
 )
 from trading_algo.config import IBKRConfig
+from trading_algo.halt import assert_not_halted
 from trading_algo.instruments import InstrumentSpec, validate_instrument
 
 log = logging.getLogger(__name__)
@@ -820,6 +821,7 @@ class IBKRBroker:
         if self._ib is None:
             raise RuntimeError("Broker is not connected")
 
+        assert_not_halted()
         req = validate_order_request(req)
         self._require_constitution_clearance(req)
 
@@ -841,6 +843,9 @@ class IBKRBroker:
         # Rate limit
         if not self._rate_limiter.acquire(timeout=5.0):
             raise IBKRRateLimitError("Rate limit exceeded for place_order")
+
+        # The steps above can take a while, so look again right before sending.
+        assert_not_halted()
 
         with self._circuit_breaker.protect():
             trade = self._ib.placeOrder(contract, order)
@@ -871,6 +876,7 @@ class IBKRBroker:
         if self._ib is None:
             raise RuntimeError("Broker is not connected")
 
+        assert_not_halted()
         new_req = validate_order_request(new_req)
         self._require_constitution_clearance(new_req)
 
@@ -902,6 +908,9 @@ class IBKRBroker:
 
         if not self._rate_limiter.acquire(timeout=5.0):
             raise IBKRRateLimitError("Rate limit exceeded for modify_order")
+
+        # The steps above can take a while, so look again right before sending.
+        assert_not_halted()
 
         with self._circuit_breaker.protect():
             trade = self._ib.placeOrder(contract, order)
@@ -1023,6 +1032,8 @@ class IBKRBroker:
         if self._ib is None:
             raise RuntimeError("Broker is not connected")
 
+        assert_not_halted()
+
         # Constitution clearance on the ENTRY leg (the new exposure; TP/SL
         # children only reduce it). Synthesized as the equivalent OrderRequest.
         self._require_constitution_clearance(OrderRequest(
@@ -1064,6 +1075,9 @@ class IBKRBroker:
 
         if not self._rate_limiter.acquire(timeout=5.0):
             raise IBKRRateLimitError("Rate limit exceeded for bracket_order")
+
+        # The steps above can take a while, so look again right before sending.
+        assert_not_halted()
 
         with self._circuit_breaker.protect():
             trades = [self._ib.placeOrder(contract, o) for o in orders]
