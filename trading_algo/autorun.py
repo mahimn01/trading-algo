@@ -5,7 +5,7 @@ import logging
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from trading_algo.broker.base import Broker
 from trading_algo.config import IBKRConfig, TradingConfig
@@ -146,14 +146,12 @@ def main(argv: list[str] | None = None) -> int:
         port=int(args.ibkr_port or cfg.ibkr.port),
         client_id=int(args.ibkr_client_id or cfg.ibkr.client_id),
     )
-    cfg = TradingConfig(
+    cfg = replace(
+        cfg,
         broker=args.broker or cfg.broker,
-        live_enabled=cfg.live_enabled,
         require_paper=True,
-        dry_run=cfg.dry_run,
-        order_token=cfg.order_token,
+        allow_live=False,
         db_path=args.db_path or cfg.db_path,
-        poll_seconds=cfg.poll_seconds,
         ibkr=ibkr,
     )
 

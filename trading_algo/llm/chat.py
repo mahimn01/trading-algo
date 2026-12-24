@@ -6,7 +6,7 @@ import logging
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 import inspect
 
@@ -738,17 +738,7 @@ def main(argv: list[str] | None = None) -> int:
         port=int(args.ibkr_port or cfg.ibkr.port),
         client_id=int(args.ibkr_client_id or cfg.ibkr.client_id),
     )
-    cfg = TradingConfig(
-        broker=args.broker or cfg.broker,
-        live_enabled=cfg.live_enabled,
-        require_paper=True,
-        dry_run=cfg.dry_run,
-        order_token=cfg.order_token,
-        confirm_token_required=cfg.confirm_token_required,
-        db_path=cfg.db_path,
-        poll_seconds=cfg.poll_seconds,
-        ibkr=ibkr,
-    )
+    cfg = replace(cfg, broker=args.broker or cfg.broker, require_paper=True, allow_live=False, ibkr=ibkr)
 
     if not str(llm_cfg.gemini_model).startswith("gemini-3"):
         raise SystemExit(

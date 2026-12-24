@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
 from typing import Literal
 
 from trading_algo.broker.ibkr import IBKRBroker
@@ -96,18 +97,7 @@ def _apply_cli_overrides(cfg: TradingConfig, args: argparse.Namespace) -> Tradin
 
     allow_live = cfg.allow_live or getattr(args, "allow_live", False) or getattr(args, "live", False)
 
-    return TradingConfig(
-        broker=cfg.broker,
-        live_enabled=cfg.live_enabled,
-        require_paper=not allow_live,
-        allow_live=allow_live,
-        dry_run=dry_run,
-        order_token=cfg.order_token,
-        confirm_token_required=cfg.confirm_token_required,
-        db_path=cfg.db_path,
-        poll_seconds=cfg.poll_seconds,
-        ibkr=ibkr,
-    )
+    return replace(cfg, require_paper=not allow_live, allow_live=allow_live, dry_run=dry_run, ibkr=ibkr)
 
 
 def _assert_ibkr_order_authorized(cfg: TradingConfig, confirm_token: str | None) -> None:
@@ -206,7 +196,6 @@ def _cmd_place_order(args: argparse.Namespace) -> int:
             # retries produce the same orderRef and the orderbook check
             # can find the in-flight order.
             derived_ref = derive_order_ref(idem_key)
-            from dataclasses import replace
             req = replace(req, order_ref=args.order_ref or derived_ref)
             idem_store.record_attempt(
                 key=idem_key, cmd="place-order",
@@ -330,15 +319,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     from trading_algo.halt import assert_not_halted
     assert_not_halted()
     cfg = _apply_cli_overrides(TradingConfig.from_env(), args)
-    cfg = TradingConfig(
+    cfg = replace(
+        cfg,
         broker=args.broker,
-        live_enabled=cfg.live_enabled,
         require_paper=True,
-        dry_run=cfg.dry_run,
-        order_token=cfg.order_token,
-        db_path=cfg.db_path,
+        allow_live=False,
         poll_seconds=args.poll_seconds or cfg.poll_seconds,
-        ibkr=cfg.ibkr,
     )
     broker = _make_broker(args.broker, cfg)
     strategy = ExampleStrategy(symbol=args.symbol)
@@ -885,17 +871,10 @@ def _cmd_wheel_live(args: argparse.Namespace) -> int:
 
     broker = _make_broker(args.broker, cfg)
     strategy = LiveWheelAdapter(live_cfg)
-    cfg = TradingConfig(
+    cfg = replace(
+        cfg,
         broker=args.broker,
-        live_enabled=cfg.live_enabled,
-        require_paper=cfg.require_paper,
-        allow_live=cfg.allow_live,
-        dry_run=cfg.dry_run,
-        order_token=cfg.order_token,
-        confirm_token_required=cfg.confirm_token_required,
-        db_path=cfg.db_path,
         poll_seconds=int(args.poll_seconds) if args.poll_seconds else cfg.poll_seconds,
-        ibkr=cfg.ibkr,
     )
     engine = Engine(
         broker=broker,
