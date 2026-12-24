@@ -1,27 +1,40 @@
-# Safety Model
+# Safety model
 
-This project is designed so you have to *try hard* to accidentally send paper orders, and even harder to ever hit live.
+How this project decides whether an order may go out. It covers `python -m trading_algo`. The other programs are at the end, because they follow different rules.
 
-## Paper-only guard (always on)
+## Paper accounts only, unless you say otherwise
 
-`IBKRBroker` refuses to continue unless the connected session looks like **Paper Trading** by checking `managedAccounts()` and requiring all accounts start with `DU`.
+When it connects, `IBKRBroker` reads the account numbers from Interactive Brokers. If any of them doesn't start with `DU`, which is how paper accounts start, it stops.
 
-This is enforced in code and is intentionally not configurable via environment variables.
+You can allow a live account with `--live`, `--allow-live` or `TRADING_ALLOW_LIVE=true`. Every order, change and cancellation then asks you to type `YES`. If nothing is set up to ask that question, the order is refused.
 
-## Order send gates (must all pass)
+## What has to be true before an order is sent
 
-To send any IBKR order:
+1. `TRADING_LIVE_ENABLED=true`. This one is needed on paper accounts too.
+2. `TRADING_DRY_RUN` is not `true`, and you didn't pass `--dry-run`.
+3. There is no halt in place (see below).
+4. `--confirm-token` matches `TRADING_ORDER_TOKEN`. The trading loops (`run` and `wheel-live`) always want this. Single orders want it only if `TRADING_CONFIRM_TOKEN_REQUIRED=true`.
+5. If `TRADING_CONSTITUTION_REQUIRED=true`, the order has passed `constitution-check` in the last two minutes. Eleven of its 16 rules can block an order, and the other five only warn. This is off by default.
 
-1. `TRADING_DRY_RUN=false`
-2. `TRADING_LIVE_ENABLED=true`
-3. `TRADING_ORDER_TOKEN` is set
-4. `--confirm-token` matches `TRADING_ORDER_TOKEN`
+Run that check with `python -m trading_algo.ibkr_tool constitution-check`. It remembers the account, so give `place-order` the same one with `--account`. Nothing runs the check for the trading loops. While the setting is on, they can't send any orders.
 
-If any gate fails, the order is blocked (dry-run logs/stages but does not send).
+The trading loops also check every order against limits on its size, the position, leverage, margin and the day's loss (`trading_algo/risk.py`). Single orders from `place-order` skip these limits.
 
-## Recommended workflow
+## Stopping everything
 
-1. Develop with `TRADING_DRY_RUN=true` and `TRADING_DB_PATH=...`
-2. Run paper smoke tests and validate reconciliation/tracking
-3. Only enable send-gates for short, intentional sessions
+`python -m trading_algo halt --reason "..."` writes the file `data/HALTED`. While it exists, nothing here can place or change an order. A strategy that is already running, in `run.py` too, isn't asked for new decisions until `python -m trading_algo resume --confirm-resume` clears the file. Then it carries on from where it was.
 
+One gap is left. If the halt starts in the moment between a decision and its order, the order is refused, but the strategy has already written the trade down and won't send it again. Look for `Intent rejected` in the log, or `Error` in what `run.py` prints, and sort that trade out by hand.
+
+A halt doesn't cancel orders that are already open. Both command lines refuse to cancel while the halt is on, so cancel those first, or do it in Interactive Brokers' own app.
+
+## Programs with different rules
+
+- `python -m trading_algo.ibkr_tool` connects to port 4001 by default, which is the live account. It asks for `--yes` on every order instead of the settings above. The halt and the constitution check do apply to it.
+- `run.py` and `python -m trading_algo.run_momentum_live` only trade on paper accounts. They don't look at `TRADING_LIVE_ENABLED` or `TRADING_CONSTITUTION_REQUIRED`. If you want no orders at all, use `run.py --dry-run`. The other one has no such option.
+
+## How to work with it
+
+1. Develop with `TRADING_DRY_RUN=true`, and set `TRADING_DB_PATH` so that everything is logged.
+2. Run `python -m trading_algo --paper paper-smoke` and check the log.
+3. Set `TRADING_LIVE_ENABLED=true` only for the session where you want orders to go out.
