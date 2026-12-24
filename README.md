@@ -1,99 +1,150 @@
 # trading-algo
 
-Multi-strategy quant trading system. US stocks through Interactive Brokers, crypto through Binance/Kraken/Hyperliquid. Runs strategies in parallel, has its own backtester, goes live through IBKR with safety gates.
+This is the code I use to research trading ideas and to trade US stocks and options through Interactive Brokers. There is also a backtester for crypto futures.
+
+A backtest shows how an idea would have done in the past. It is easy to fool yourself with one, because if you try enough ideas, some will look good by luck. So the part I care about most is the check that comes after the backtest.
+
+## The check
+
+Here are 50 strategies with no skill at all. Their daily returns are random numbers, and this keeps the best one:
+
+```python
+import numpy as np
+from trading_algo.quant_core.validation.report_card import build_report_card
+
+grid = np.random.default_rng(0).normal(0, 0.01, (1260, 50))  # five years, 50 strategies
+best = grid[:, (grid.mean(axis=0) / grid.std(axis=0)).argmax()]
+
+card = build_report_card(strategy_name="best_of_50_random", returns=best, n_trials=50,
+                         trial_grid=grid, cost_adjusted_returns=best - 0.0001)
+print(round(card.point_sharpe, 2), card.status)
+```
+
+```
+1.07 BLOCKED
+```
+
+The number is its Sharpe ratio, which is the return divided by how much it swings. On its own, 1.07 would look like a decent strategy. The check is told that 50 were tried, and blocks it. Over 200 different seeds the best one averages 1.00, and the check blocks it every time.
+
+A strategy has to pass every one of these:
+
+| Check | It has to be | What it catches |
+|---|---|---|
+| Deflated Sharpe ratio | above 0.95 | The best of many tries, like the one above |
+| Low end of the 95% range for the Sharpe ratio | above 0.3 | A result that could easily be close to zero |
+| Probability of backtest overfitting (PBO) | below 0.5 | Settings that win on one part of the data and lose on the rest |
+| 12-month windows with a positive Sharpe ratio | at least 75% | One good year carrying all the others |
+| Minimum track record length | no longer than the data | Too little history to tell |
+| Sharpe ratio after higher trading costs | above 0.3 | Profits that fees and slippage would eat |
+
+There are 22 reports in [`validation_reports/`](validation_reports): 18 blocked and 4 passed. That sounds stricter than it is, so here is what is in them. One blocked result is saved under two names. In two others the strategy never made a trade, because the $10,000 test account can't buy 100 shares of SPY or QQQ. One of the passes is a fake that I gave a hint of future returns, to make sure the check can also say yes. That leaves 18 real tests, 15 blocked and 3 passed.
+
+The three that passed all sell options on the S&P 500. They earn a little most months and can lose a lot in a crash, so passing doesn't make them safe. Their option prices were also worked out with a formula from the VIX, an index of how much the market is expected to move. Real quotes could give a different result.
+
+## How the strategies are doing
+
+Five of the stock strategies together made 151% in a backtest from 2016 to February 2026. Holding SPY, a fund that follows the S&P 500, made 237%. The seven stocks and funds they traded were picked knowing how those had done, so even the 151% is too good. Split into 14 test windows, the average Sharpe ratio was about zero ([full report](backtest_results/10yr_validated_report.txt)).
+
+The nine crypto strategies together had a Sharpe ratio of 0.28 in my last run, from March 2026. Holding Bitcoin had 0.80. Only three of the nine made money on their own. The output of that run isn't in the repo.
+
+Neither group has a report from the check yet.
 
 ## What's inside
 
 | Piece | Where | What it does |
 |---|---|---|
-| Equity strategies | `trading_algo/multi_strategy/` | ~12 strategies plugged into one controller (momentum, mean reversion, pairs, ORB, flow, regime, Hurst, and more) |
-| Crypto edges | `crypto_alpha/edges/` | 9 structural edges on perp futures (funding, basis, cross-exchange, intermarket cascades) |
-| Options strategies | `trading_algo/quant_core/strategies/options/` | wheel, PMCC, enhanced wheel, jade lizard, portfolio wheel, hybrid regime, put spreads |
-| ATLAS | `trading_algo/quant_core/models/atlas/` | Deep-RL trader, Mamba + cross-attention, PPO + EWC (v7) |
-| IBKR data/ops CLI | `trading_algo/ibkr_tool.py` | ~46 commands for quotes, chains, depth, history, scanners, orders, what-if calcs |
-| Flex CLI | `trading_algo/flex_tool.py` | ~31 commands for Flex Web Service (statements, P&L, cash, dividends) |
-| Gemini trader | `trading_algo/llm/` | Chat and trader loop. Stopped driving trades through it because literature doesn't back LLM trading signals |
-| RAT | `trading_algo/rat/` | Experimental research (reflexivity, attention topology, adversarial algo detection) |
+| The check | `trading_algo/quant_core/validation/` | The six tests above |
+| Stock strategies | `trading_algo/multi_strategy/` | 15 strategies behind one controller, such as momentum, reversal, pairs and opening range |
+| Options strategies | `trading_algo/quant_core/strategies/options/` | Ways to earn from selling options: the wheel, PMCC, jade lizard, put spreads and others |
+| Crypto strategies | `crypto_alpha/` | 9 strategies on perpetual futures and their own backtester. Prices come from Binance. It can't place orders |
+| Point-in-time data | `trading_algo/data/` | Works out which stocks were in an index on a given day, and what prices looked like before later splits, so a backtest can't see the future. You have to load the index history yourself |
+| NautilusTrader backtests | `scripts/nautilus_backtest.py` | Runs three of the stock strategies on a second, independent engine. Needs `requirements-nautilus.txt` |
+| Broker command line | `trading_algo/ibkr_tool.py` | 48 commands for quotes, option chains, history, scanners, orders and margin previews |
+| Account reports | `trading_algo/flex_tool.py` | 30 commands for statements, profit and loss, cash and dividends |
+| ATLAS | `trading_algo/quant_core/models/atlas/` | A deep-learning trader. The check blocked it |
+| Gemini trader | `trading_algo/llm/` | A chat and a trading loop. I stopped letting it pick trades, because [the research doesn't support it](docs/TRADITIONAL_VS_AI_TRADING_VERDICT.md) |
+| RAT | `trading_algo/rat/` | Experiments |
 
-## Backtester
+## The backtester
 
 The whole system is worthless if the backtests lie, so it got a lot of attention.
 
-- Signals on bar N fill at bar N+1 open (no same-bar look-ahead)
-- VWAP tracking when adding to existing positions
-- Backward-only data lookups
-- Realistic commissions (~$0.0035/share) and slippage (2bps)
-- Walk-forward validation across sequential folds
-- Overfitting checked with PBO, deflated Sharpe, and White's reality check
+- A signal on one bar is filled at the next bar's open, not at the price that produced it.
+- Trades pay $0.0035 a share in commission and 0.02% in slippage.
+- The ten-year test is also cut into 14 back-to-back windows, so one lucky stretch can't hide the rest.
+- The crypto backtester also charges funding at the hours the exchanges do, and closes a position that runs out of margin.
 
-The crypto runner adds funding settlement at the correct UTC hours, leverage tracking, liquidation simulation with a 0.5% penalty, and 365-day annualization. There's also a fraud detection suite that runs null tests. Random signals should give Sharpe near zero, reversed signals should flip the PnL, doubled costs should crush the edges, and single-asset isolation shows where alpha actually comes from. If any fail, the infrastructure is lying.
+It gets tested too. [`fraud_detection.py`](crypto_alpha/scripts/fraud_detection.py) replaces the crypto signals with coin flips, which should make nothing, and doubles the costs, which should hurt. If the coin flips make money or the extra costs don't hurt, the backtester is lying. It also reverses every trade, which should lose money if the strategies are any good.
+
+Three of the stock strategies can also be run on NautilusTrader, a separate engine. On a single stock, with slippage turned off, the two agree trade for trade, leaving out trades of less than one share. For Apple from 2016 to 2026 that was 1,263 trades ([changelog](CHANGELOG.md)). With several stocks they can't be compared yet, because of the first bug below.
 
 ## Install
 
+You need Python 3.11 or newer.
+
 ```bash
+git clone https://github.com/mahimn01/trading-algo
+cd trading-algo
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Run
+## Run it
+
+These need no broker account:
 
 | Command | What it does |
 |---|---|
-| `python scripts/run_10yr_backtest.py` | 10-year equity backtest |
-| `python crypto_alpha/scripts/deep_analysis.py` | Crypto deep analysis |
-| `python crypto_alpha/scripts/fraud_detection.py` | Crypto fraud tests |
-| `python scripts/validate_edge.py --symbols NQ,ES --fetch` | Edge validation (ORB, gap fade, VWAP) |
-| `python run.py --paper` | Paper trading via IB Gateway (port 4002) |
-| `python run.py --live` | Live trading, after clearing safety gates |
+| `python scripts/validate_wheel.py --symbol AAPL` | Puts one options strategy through the check, in a few seconds |
+| `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. The saved run took 34 minutes |
+| `python crypto_alpha/scripts/deep_analysis.py` | Backtests the crypto strategies, after downloading prices from Binance |
+| `python crypto_alpha/scripts/fraud_detection.py` | Runs the coin-flip tests |
 
-Results land in `backtest_results/`.
+These need Interactive Brokers' TWS or IB Gateway running:
 
-## Live trading safety
-
-Every gate has to clear before an order transmits.
-
-| Gate | Requirement |
+| Command | What it does |
 |---|---|
-| `TRADING_ALLOW_LIVE` | Must be `true` in env |
-| `--allow-live` | Must be on the command line |
-| Paper-only enforcement | Must be explicitly disabled |
-| Per-order confirmation | Type `YES` at the terminal for every place/modify/cancel/bracket |
-| Confirmation callback | Must be wired into the CLI, otherwise orders get blocked outright |
+| `python -m trading_algo --paper paper-smoke` | Checks the connection to a paper account, which trades with pretend money (IB Gateway, port 4002) |
+| `python run.py --dry-run` | Watches the market and prints the trades it would make (TWS, port 7497) |
+| `python scripts/validate_edge.py --symbols NQ ES` | Tests opening range, gap and VWAP patterns on futures |
 
-Most of my live trading runs through IB Gateway via IBC in tmux, with `AutoRestartTime=23:55` so it survives IBKR's nightly disconnect. Paper and live can run on different ports at the same time.
+Without `--dry-run`, `run.py` places orders on the paper account. It refuses to trade on a live one.
 
-## Latest results (V11 config)
+## Trading with real money
 
-| System | Sharpe | Return | Max DD | Period |
-|---|---|---|---|---|
-| Equity V11 | 0.48 | +151.3% | 18.5% | 2016–2026 |
-| Crypto 9-edge | 0.28 | +7.7% | 21.8% | 2022–2026 |
+There are two command lines, and they behave differently.
 
-Equity has DSR 16 with p ≈ 0, OOS Sharpe 0.55, alpha vs SPY around 4% annualized, beta 0.12.
+`python -m trading_algo` refuses any account that isn't a paper account, unless you add `--live` or set `TRADING_ALLOW_LIVE=true`. It sends no orders to Interactive Brokers until `TRADING_LIVE_ENABLED=true` is set too. On a live account you then have to type `YES` for every order, change and cancellation.
 
-Crypto lags BTC buy-and-hold (0.80 Sharpe). Only three edges are positive as standalones. IMC (+0.72), CED (+0.40), PBMR (+0.33).
+`python -m trading_algo.ibkr_tool` connects to port 4001 unless you tell it otherwise, and that is the live account. It is mostly for reading. To place an order you have to add `--yes`.
+
+Two more things apply to both:
+
+- `python -m trading_algo halt --reason "..."` stops new and changed orders until you resume, including those of a strategy that is already running.
+- With `TRADING_CONSTITUTION_REQUIRED=true`, an order is refused unless it has just passed `constitution-check`, a list of 16 written rules. Eleven of them can block an order and five only warn. One that blocks is that no more than half the account goes into a single theme, such as metals. This is off by default.
+
+`run.py` pauses during a halt too, but it doesn't look at the written rules. [docs/SAFETY.md](docs/SAFETY.md) has everything that is checked before an order goes out.
+
+I keep IB Gateway running with IBC, which restarts it at 23:55 every night so that it survives Interactive Brokers' nightly disconnect.
 
 ## Known issues
 
-- Crypto system lags BTC buy-and-hold (it's a diversification play, not a replacement)
-- `_strategy_positions` in the controller never gets populated, so per-strategy position limits are dormant
-- V11 has trailing stops off (they hurt Sharpe on every config I tested)
-- Crypto funding data has gaps depending on which exchange API it pulls from
-- ATLAS v7 training needs the R3000 dataset, not shipped in the repo
-- Edge validation wants `pandas>=2.0.0` and `statsmodels>=0.14.0`
+- The stock backtester decides as soon as the first stock's new bar arrives. When it tests several stocks, its trades in the others use a little of the next day's data, so the result can come out too good. That includes the ten-year numbers above. `scripts/nautilus_backtest.py` doesn't have this problem.
+- The same backtester gets slippage backwards when it sells part of a position, which helps it a little.
+- The controller never fills in `_strategy_positions`, so position limits per strategy don't do anything yet.
+- `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
+- ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
+- Crypto funding data has gaps, depending on the exchange it comes from.
+- Trailing stops are off. They lowered the Sharpe ratio in every setup I tested.
 
 ## Docs
 
-`docs/` has more detail.
+- [How it fits together](docs/ARCHITECTURE.md)
+- [Day-to-day workflows](docs/WORKFLOWS.md)
+- [The SQLite audit trail](docs/DB_SCHEMA.md)
+- [The Gemini trader](docs/LLM_TRADER.md)
+- [How research papers used LLMs to find trading signals](docs/HOW_LLMS_WERE_USED_IN_RESEARCH.md)
+- [Changelog](CHANGELOG.md)
 
-- `ARCHITECTURE.md`, deep dive
-- `SAFETY.md`, full live-trading safety model
-- `LLM_TRADER.md`, Gemini loop and chat
-- `WORKFLOWS.md`, day-to-day workflows
-- `DB_SCHEMA.md`, sqlite audit schema
-- `TRADITIONAL_VS_AI_TRADING_VERDICT.md`, why the LLM direction got shelved
-- `HOW_LLMS_WERE_USED_IN_RESEARCH.md`, critique of LLM alpha discovery papers
-- `CLAUDE.md` at the repo root, non-negotiable trading rules
-
-`CHANGELOG.md` has the full commit history.
+This is my own research, not investment advice.
