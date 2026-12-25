@@ -42,7 +42,9 @@ A halt doesn't cancel orders that are already open, but you can still cancel the
 - `python -m trading_algo cancel-order --broker ibkr --order-id 5` or `python -m trading_algo.ibkr_tool cancel --order-id 5` cancels one order.
 - `python -m trading_algo.ibkr_tool cancel-all --yes --confirm-panic` asks Interactive Brokers to cancel every open order.
 
-`ibkr_tool` connects to the live account unless you give it another `--port` (see below). If a command can't find your order, cancel it in Interactive Brokers' own app.
+The commands that cancel one order may not find an order that another program sent, such as a running strategy. Every program connects to Interactive Brokers under its own client number, and these commands only look at the orders of theirs. Use `cancel-all` or Interactive Brokers' own app for that order.
+
+`ibkr_tool` connects to the live account unless you give it another `--port` (see below).
 
 ## Programs with different rules
 
