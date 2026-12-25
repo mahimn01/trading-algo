@@ -636,7 +636,7 @@ def generate_report(
             ("Max Drawdown", is_res.max_drawdown, oos_res.max_drawdown),
             ("Volatility", is_res.volatility, oos_res.volatility),
             ("Win Rate", is_res.win_rate, oos_res.win_rate),
-            ("Total Trades", is_res.total_trades, oos_res.total_trades),
+            ("Closing Trades", is_res.total_trades, oos_res.total_trades),
         ]
         lines.append(f"  {'Metric':<18} {'In-Sample':>12} {'Out-of-Sample':>14} {'Ratio':>8}")
         lines.append("  " + "-" * (W - 4))
@@ -674,7 +674,7 @@ def generate_report(
     lines.append(f"  Sortino Ratio:     {final_result.sortino_ratio:+.3f}")
     lines.append(f"  Max Drawdown:      {final_result.max_drawdown * 100:.2f}%")
     lines.append(f"  Volatility:        {final_result.volatility * 100:.2f}%")
-    lines.append(f"  Total Trades:      {final_result.total_trades}")
+    lines.append(f"  Closing Trades:    {final_result.total_trades}")
     lines.append(f"  Win Rate:          {final_result.win_rate * 100:.1f}%")
 
     lines.append("")

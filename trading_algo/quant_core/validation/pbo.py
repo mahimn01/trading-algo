@@ -385,6 +385,8 @@ class DeflatedSharpe:
         # Expected maximum Sharpe under null hypothesis
         # E[max(Z_1,...,Z_n)] ≈ sqrt(2*log(n)) * (1 - γ/(2*log(n)))
         # where γ ≈ 0.5772 (Euler-Mascheroni constant)
+        # This comes out higher than the paper's formula, so the check is stricter
+        # than theirs. For 10 trials it is 1.88 and theirs is 1.57.
         euler = 0.5772
 
         if n_trials <= 1:

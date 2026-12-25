@@ -89,7 +89,6 @@ IS_WINDOW_DAYS = 504         # 2 years of trading days
 OOS_STEP_DAYS = 126          # 6 months of trading days
 IS_WINDOW_BARS = IS_WINDOW_DAYS * BARS_PER_DAY   # ~39,312
 OOS_STEP_BARS = OOS_STEP_DAYS * BARS_PER_DAY     # ~9,828
-WARMUP_DAYS = 252            # 1 year warmup excluded from metrics
 
 # Hard IS/OOS split
 HARD_IS_END = "2022-12-31"
@@ -102,8 +101,11 @@ COMBO_B_STRATEGIES = [
     "CrossAssetDivergence", "FlowPressure",
 ]
 
-# Combo B is the best of the four that run_validated_backtest.py compared
-COMBOS_COMPARED = 4
+# At least this many setups were tried before this one was kept: the four combos
+# in run_validated_backtest.py, the version of this script before the current one,
+# the current one, and six variants of it (four trailing stops, another volatility
+# target, another way to settle opposite signals).
+SETUPS_TRIED = 12
 
 # Market regime date ranges
 REGIME_DEFINITIONS = [
@@ -218,6 +220,7 @@ def load_bar_data() -> Tuple[Dict[str, List[BarObject]], Dict[str, Dict]]:
 
     bar_data: Dict[str, List[BarObject]] = {}
     coverage: Dict[str, Dict] = {}
+    full_bars = len({ts.date() for ts in timestamps}) * BARS_PER_DAY
 
     for symbol, ohlcv in aligned_data.items():
         bars: List[BarObject] = []
@@ -246,8 +249,8 @@ def load_bar_data() -> Tuple[Dict[str, List[BarObject]], Dict[str, Dict]]:
             "first_date": first_valid.date() if first_valid else None,
             "last_date": last_valid.date() if last_valid else None,
             "bar_count": valid_count,
-            "total_bars": len(timestamps),
-            "pct_coverage": valid_count / len(timestamps) * 100 if len(timestamps) > 0 else 0,
+            "total_bars": full_bars,
+            "pct_coverage": valid_count / full_bars * 100 if full_bars > 0 else 0,
         }
 
     ref_sym = max(bar_data, key=lambda s: len(bar_data[s]))
@@ -328,6 +331,18 @@ def extract_spy_daily_returns(bar_data: Dict[str, List[BarObject]]) -> Tuple[np.
             dates_out.append(sorted_dates[i])
 
     return np.array(returns), dates_out
+
+
+def spy_returns_at(spy_bars: List[BarObject], timestamps: List[datetime]) -> np.ndarray:
+    """
+    SPY's returns between the moments at which the backtest took its daily returns.
+
+    The backtest takes them after the first bar of each day and once at the end.
+    """
+    bar_time = attrgetter("timestamp")
+    closes = [spy_bars[bisect_right(spy_bars, ts, key=bar_time) - 1].close for ts in timestamps]
+    prices = np.array([spy_bars[0].open, *closes])
+    return prices[1:] / prices[:-1] - 1
 
 
 def extract_daily_returns_from_equity(equity_curve: List[float]) -> np.ndarray:
@@ -484,17 +499,17 @@ def max_drawdown_from_daily(daily_returns: np.ndarray) -> float:
 
 
 def compute_benchmark_metrics(
-    algo_daily: np.ndarray,
-    bench_daily: np.ndarray,
+    algo_r: np.ndarray,
+    bench_r: np.ndarray,
     risk_free_rate: float = RISK_FREE_RATE,
 ) -> Dict[str, float]:
-    """Compute beta, alpha, information ratio, correlation externally."""
-    min_len = min(len(algo_daily), len(bench_daily))
-    if min_len < 10:
-        return {"beta": 0.0, "alpha_annual": 0.0, "information_ratio": 0.0, "benchmark_correlation": 0.0}
+    """
+    Compute beta, alpha, information ratio, correlation externally.
 
-    algo_r = algo_daily[:min_len]
-    bench_r = bench_daily[:min_len]
+    Both series have to cover the same moments, see spy_returns_at.
+    """
+    if len(algo_r) < 10:
+        return {"beta": 0.0, "alpha_annual": 0.0, "information_ratio": 0.0, "benchmark_correlation": 0.0}
 
     cov_matrix = np.cov(algo_r, bench_r)
     var_bench = cov_matrix[1, 1]
@@ -535,6 +550,7 @@ class WFWindowResult:
     oos_sharpe: float = 0.0
     is_return: float = 0.0
     oos_return: float = 0.0
+    full_run_sharpe: float = 0.0  # the OOS dates cut from the ten-year run
     ratio: float = 0.0
     elapsed_sec: float = 0.0
     error: Optional[str] = None
@@ -675,6 +691,17 @@ def run_walk_forward(
     return windows
 
 
+def add_full_run_sharpes(
+    windows: List[WFWindowResult], daily_returns: List[float], timestamps: List[datetime],
+) -> None:
+    """Give every window the Sharpe ratio of the ten-year run on the window's OOS dates."""
+    for w in windows:
+        w.full_run_sharpe = sharpe_from_daily(np.array([
+            ret for ret, ts in zip(daily_returns, timestamps, strict=True)
+            if w.oos_start_date < ts.date() <= w.oos_end_date
+        ]))
+
+
 # =========================================================================
 # Hard IS/OOS split
 # =========================================================================
@@ -781,7 +808,7 @@ def run_full_period(
     print(f"  Total Return: {result.total_return * 100:+.2f}%")
     print(f"  Sharpe Ratio: {result.sharpe_ratio:+.3f}")
     print(f"  Max Drawdown: {result.max_drawdown * 100:.2f}%")
-    print(f"  Total Trades: {result.total_trades}")
+    print(f"  Closing Trades: {result.total_trades}")
 
     return result
 
@@ -1039,12 +1066,12 @@ def generate_text_report(
     lines.append(f"  Max Drawdown:            {fr.max_drawdown * 100:.2f}%")
     lines.append(f"  Max DD Duration:         {fr.max_drawdown_duration_days} equity-curve points")
     lines.append(f"  Annual Volatility:       {fr.volatility * 100:.2f}%")
-    lines.append(f"  Total Trades:            {fr.total_trades}")
-    lines.append(f"  Win Rate:                {fr.win_rate * 100:.1f}%")
+    lines.append(f"  Closing Trades:          {fr.total_trades}  (each sale or buy-back of all or part of a position)")
+    lines.append(f"  Win Rate:                {fr.win_rate * 100:.1f}%  (of the closing trades)")
     lines.append(f"  Profit Factor:           {fr.profit_factor:.3f}")
 
     spy_total = total_return_from_daily(spy_daily) if len(spy_daily) > 0 else 0
-    lines.append(f"  SPY Total Return (B&H):  {spy_total * 100:+.2f}%")
+    lines.append(f"  SPY Total Return (B&H):  {spy_total * 100:+.2f}%  (without dividends)")
     lines.append(f"  Alpha vs SPY (annual):   {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%")
     lines.append(f"  Beta:                    {benchmark_metrics.get('beta', 0):.3f}")
 
@@ -1066,9 +1093,11 @@ def generate_text_report(
             )
         else:
             lines.append(f"  {sym:<8} {'N/A':<14} {'N/A':<14} {'0':>12} {'0.0':>9}%")
+    lines.append(f"\n  Coverage: bars / ({BARS_PER_DAY} bars for every day with prices). Half days lower it a little.")
 
     # ── Section 3: Hard IS/OOS Results ────────────────────────────────
     heading(3, "HARD IN-SAMPLE / OUT-OF-SAMPLE RESULTS")
+    lines.append(f"  Two separate runs. Each starts with ${INITIAL_CAPITAL:,.0f} in cash.")
     if hard_split.is_result and hard_split.oos_result:
         is_r = hard_split.is_result
         oos_r = hard_split.oos_result
@@ -1084,7 +1113,7 @@ def generate_text_report(
             ("Max Drawdown",       is_r.max_drawdown,       oos_r.max_drawdown,       True),
             ("Volatility",         is_r.volatility,         oos_r.volatility,         True),
             ("Win Rate",           is_r.win_rate,           oos_r.win_rate,           True),
-            ("Total Trades",       is_r.total_trades,       oos_r.total_trades,       False),
+            ("Closing Trades",     is_r.total_trades,       oos_r.total_trades,       False),
             ("Profit Factor",      is_r.profit_factor,      oos_r.profit_factor,      False),
             ("VaR 95%",            is_r.var_95,             oos_r.var_95,             True),
             ("CVaR 95%",           is_r.cvar_95,            oos_r.cvar_95,            True),
@@ -1119,19 +1148,22 @@ def generate_text_report(
     # ── Section 4: Walk-Forward Results Table ─────────────────────────
     heading(4, "WALK-FORWARD RESULTS TABLE")
     valid_windows = [w for w in wf_windows if w.error is None]
+    lines.append(f"  Every IS and OOS period is a run of its own that starts with ${INITIAL_CAPITAL:,.0f} in cash.")
+    lines.append("  Full SR is the Sharpe ratio of the ten-year run (section 1) on the same OOS dates.")
+    lines.append("")
     lines.append(f"  {'Win':>4} {'IS Period':<25} {'OOS Period':<25} "
-                 f"{'IS SR':>7} {'OOS SR':>8} {'Ratio':>7} {'IS Ret':>8} {'OOS Ret':>8}")
+                 f"{'IS SR':>7} {'OOS SR':>8} {'Full SR':>8} {'Ratio':>7} {'IS Ret':>8} {'OOS Ret':>8}")
     lines.append("  " + "-" * (W - 4))
     for w in wf_windows:
         is_period = f"{w.is_start_date}..{w.is_end_date}" if w.is_start_date else "N/A"
         oos_period = f"{w.oos_start_date}..{w.oos_end_date}" if w.oos_start_date else "N/A"
         if w.error:
             lines.append(f"  {w.window_idx:>4} {is_period:<25} {oos_period:<25} "
-                         f"{'FAILED':>7} {'':>8} {'':>7} {'':>8} {'':>8}")
+                         f"{'FAILED':>7} {'':>8} {'':>8} {'':>7} {'':>8} {'':>8}")
         else:
             lines.append(
                 f"  {w.window_idx:>4} {is_period:<25} {oos_period:<25} "
-                f"{w.is_sharpe:>+7.3f} {w.oos_sharpe:>+8.3f} {w.ratio:>7.2f} "
+                f"{w.is_sharpe:>+7.3f} {w.oos_sharpe:>+8.3f} {w.full_run_sharpe:>+8.3f} {w.ratio:>7.2f} "
                 f"{w.is_return * 100:>+7.1f}% {w.oos_return * 100:>+7.1f}%"
             )
 
@@ -1140,6 +1172,7 @@ def generate_text_report(
     if valid_windows:
         oos_sharpes = np.array([w.oos_sharpe for w in valid_windows])
         oos_rets = np.array([w.oos_return for w in valid_windows])
+        full_sharpes = np.array([w.full_run_sharpe for w in valid_windows])
         ratios = np.array([w.ratio for w in valid_windows])
         pct_positive = float(np.sum(oos_sharpes > 0) / len(oos_sharpes) * 100)
         pct_profitable = float(np.sum(oos_rets > 0) / len(oos_rets) * 100)
@@ -1155,6 +1188,8 @@ def generate_text_report(
         lines.append(f"  OOS Sharpe max:            {float(np.max(oos_sharpes)):+.3f}")
         lines.append(f"  % windows OOS SR > 0:      {pct_positive:.1f}%")
         lines.append(f"  % windows OOS profitable:  {pct_profitable:.1f}%")
+        lines.append(f"  Full-run Sharpe mean:      {float(np.mean(full_sharpes)):+.3f}  (same dates)")
+        lines.append(f"  % windows full SR > 0:     {float(np.mean(full_sharpes > 0) * 100):.1f}%  (same dates)")
         lines.append(f"  Avg OOS/IS ratio:          {float(np.mean(ratios)):.3f}")
         lines.append(f"  Median OOS/IS ratio:       {float(np.median(ratios)):.3f}")
 
@@ -1180,16 +1215,15 @@ def generate_text_report(
         ("Max Drawdown",              f"{fr.max_drawdown * 100:.2f}%"),
         ("Max DD Duration",           f"{fr.max_drawdown_duration_days} points"),
         ("Annual Volatility",         f"{fr.volatility * 100:.2f}%"),
-        ("Total Trades",              f"{fr.total_trades}"),
+        ("Closing Trades",            f"{fr.total_trades}"),
         ("Win Rate",                  f"{fr.win_rate * 100:.1f}%"),
         ("Profit Factor",             f"{fr.profit_factor:.3f}"),
-        ("Expectancy/Trade",          f"${fr.expectancy_per_trade:.2f}"),
+        ("Expectancy/Closing Trade",  f"${fr.expectancy_per_trade:.2f}"),
         ("Skewness",                  f"{fr.skewness:+.3f}"),
         ("Excess Kurtosis",           f"{fr.kurtosis:+.3f}"),
         ("VaR 95% (daily)",           f"{fr.var_95 * 100:.3f}%"),
         ("CVaR 95% (daily)",          f"{fr.cvar_95 * 100:.3f}%"),
         ("Annual Turnover",           f"{fr.annual_turnover:.2f}x"),
-        ("Diversification Ratio",     f"{fr.diversification_ratio:.3f}"),
     ]
     for label, val in inst_metrics:
         lines.append(f"  {label:<32} {val:>18}")
@@ -1197,7 +1231,7 @@ def generate_text_report(
     # ── Section 7: Strategy Attribution ───────────────────────────────
     heading(7, "STRATEGY ATTRIBUTION")
     total_signals = sum(a.n_signals for a in fr.strategy_attribution.values())
-    lines.append(f"  {'Strategy':<30} {'Signals':>10} {'% Contribution':>16}")
+    lines.append(f"  {'Strategy':<30} {'Signals':>10} {'% of Signals':>16}")
     lines.append("  " + "-" * (W - 4))
     for name, attr in sorted(
         fr.strategy_attribution.items(), key=lambda x: -x[1].n_signals
@@ -1208,6 +1242,8 @@ def generate_text_report(
 
     # ── Section 8: Market Regime Breakdown ────────────────────────────
     heading(8, "MARKET REGIME BREAKDOWN")
+    lines.append(f"  Every period is a run of its own that starts with ${INITIAL_CAPITAL:,.0f} in cash.")
+    lines.append("")
     lines.append(f"  {'Regime':<38} {'Sharpe':>8} {'Return':>10} {'Ann Ret':>10} "
                  f"{'Max DD':>8} {'Vol':>8} {'Trades':>8}")
     lines.append("  " + "-" * (W - 4))
@@ -1226,7 +1262,7 @@ def generate_text_report(
     heading(9, "ALPHA vs SPY BUY-AND-HOLD")
 
     subheading("Full Period")
-    lines.append(f"  SPY Total Return:    {spy_total * 100:+.2f}%")
+    lines.append(f"  SPY Total Return:    {spy_total * 100:+.2f}%  (without dividends)")
     lines.append(f"  Algo Total Return:   {fr.total_return * 100:+.2f}%")
     lines.append(f"  Alpha (total):       {(fr.total_return - spy_total) * 100:+.2f}%")
     lines.append(f"  Alpha (annualized):  {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%")
@@ -1264,7 +1300,7 @@ def generate_text_report(
     heading(11, "STATISTICAL VALIDATION")
     n_daily_obs = len(fr.daily_returns)
     lines.append(f"  Observed Sharpe Ratio:       {fr.sharpe_ratio:+.3f}")
-    lines.append(f"  Number of trials tested:     {COMBOS_COMPARED} (the combos compared before picking this one)")
+    lines.append(f"  Number of trials tested:     {SETUPS_TRIED} (at least this many setups were tried before keeping this one)")
     lines.append(f"  Number of daily observations:{n_daily_obs}")
     lines.append(f"  Deflated Sharpe Ratio:       {dsr_value:.3f}  (has to be above 0.95)")
     lines.append(f"  DSR p-value:                 {dsr_pval:.4f}")
@@ -1337,8 +1373,8 @@ def generate_text_report(
         "2. LOOKAHEAD BIAS IN SYMBOL SELECTION: The 7 trading symbols were chosen with "
         "knowledge of their 2024-2026 performance (especially NVDA, SMCI). A truly "
         "prospective test would use only symbols known at the start of each period.",
-        "3. BACKFILL BIAS: Some symbols (e.g., SMCI) have limited history pre-2018. "
-        "Results for early periods reflect only a subset of the universe.",
+        "3. NO DIVIDENDS: The prices are adjusted for splits but not for dividends. "
+        "Neither the strategies nor the SPY comparison get any.",
         "4. SLIPPAGE MODEL IS SIMPLIFIED: Fixed 2 bps slippage does not capture "
         "market impact for large orders, low-liquidity stocks, or during crashes.",
         "5. COMMISSION MODEL IS SIMPLIFIED: Flat per-share commission does not account "
@@ -1348,8 +1384,8 @@ def generate_text_report(
         "7. FILL ASSUMPTIONS: All orders are assumed filled at the simulated price. "
         "In reality, limit orders may not fill and market orders may experience "
         "adverse selection.",
-        "8. SINGLE COMBO TESTED: Only Combo B is run here. The prior combo selection "
-        "step introduces selection bias (partially addressed by DSR).",
+        "8. SINGLE COMBO TESTED: Only Combo B is run here. Picking it out of several "
+        "setups introduces selection bias (partially addressed by DSR).",
         "9. REGIME DEFINITIONS ARE EX-POST: The regime date ranges were defined with "
         "hindsight. A live system would need to detect regimes in real-time.",
         "10. RISK-FREE RATE ASSUMPTION: A constant 4.5% Rf is used across all 10 years. "
@@ -1434,6 +1470,7 @@ def generate_json_report(
         "statistical_validation": {
             "deflated_sharpe": dsr_value,
             "dsr_p_value": dsr_pval,
+            "setups_tried": SETUPS_TRIED,
         },
         "hard_split": {},
         "walk_forward_windows": [],
@@ -1491,6 +1528,7 @@ def generate_json_report(
             "oos_end_date": str(w.oos_end_date),
             "is_sharpe": w.is_sharpe,
             "oos_sharpe": w.oos_sharpe,
+            "full_run_sharpe": w.full_run_sharpe,
             "is_return": w.is_return,
             "oos_return": w.oos_return,
             "ratio": w.ratio,
@@ -1562,7 +1600,7 @@ def export_walk_forward_csv(
     with open(output_path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["window", "is_start", "is_end", "oos_start", "oos_end",
-                         "IS_sharpe", "OOS_sharpe", "ratio", "IS_ret", "OOS_ret", "error"])
+                         "IS_sharpe", "OOS_sharpe", "full_run_sharpe", "ratio", "IS_ret", "OOS_ret", "error"])
         for w in windows:
             writer.writerow([
                 w.window_idx,
@@ -1572,6 +1610,7 @@ def export_walk_forward_csv(
                 str(w.oos_end_date),
                 f"{w.is_sharpe:.4f}",
                 f"{w.oos_sharpe:.4f}",
+                f"{w.full_run_sharpe:.4f}",
                 f"{w.ratio:.4f}",
                 f"{w.is_return:.6f}",
                 f"{w.oos_return:.6f}",
@@ -1643,13 +1682,16 @@ def main() -> None:
     print(f"[Step 7/7] Computing derived metrics and generating reports ...")
 
     # Benchmark metrics (alpha, beta, IR, correlation)
-    algo_daily = np.array(full_result.daily_returns)
-    benchmark_metrics = compute_benchmark_metrics(algo_daily, spy_daily)
+    benchmark_metrics = compute_benchmark_metrics(
+        np.array(full_result.daily_returns),
+        spy_returns_at(bar_data["SPY"], full_result.timestamps),
+    )
+    add_full_run_sharpes(wf_windows, full_result.daily_returns, full_result.timestamps)
 
     # Deflated Sharpe Ratio
     dsr_value, dsr_pval = compute_deflated_sharpe(
         observed_sharpe=full_result.sharpe_ratio,
-        n_trials=COMBOS_COMPARED,
+        n_trials=SETUPS_TRIED,
         n_daily_obs=len(full_result.daily_returns),
         skewness=full_result.skewness,
         kurtosis=full_result.kurtosis + 3.0,  # excess -> raw

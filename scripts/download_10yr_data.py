@@ -436,9 +436,6 @@ class DownloadEngine:
         chunk_num = chunk_idx + 1
         total_sym_chunks = len(self.chunks[sym])
 
-        # Format endDateTime for IBKR: 'YYYYMMDD-HH:MM:SS' in local (ET) time
-        end_dt_str = end_dt.strftime("%Y%m%d-%H:%M:%S")
-
         contract = Stock(sym, "SMART", "USD")
 
         done_global = self.total_done_chunks()
@@ -466,7 +463,7 @@ class DownloadEngine:
 
                 bars = self.ib.reqHistoricalData(
                     contract,
-                    endDateTime=end_dt_str,
+                    endDateTime=end_dt,  # has its time zone, so 16:00 stays New York time
                     durationStr="1 W",
                     barSizeSetting="5 mins",
                     whatToShow="TRADES",
