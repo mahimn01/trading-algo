@@ -28,6 +28,12 @@ logs/
 .vscode/
 data/*.csv
 
+# Prices from Interactive Brokers and results made from them. Its terms don't allow publishing them.
+data/cache/
+data/download_manifest.json
+backtest_results/*
+!backtest_results/10yr_*
+
 # Data caches
 ibkr_data_cache/
 crypto_data_cache/

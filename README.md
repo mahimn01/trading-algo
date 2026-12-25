@@ -96,14 +96,19 @@ pip install -r requirements.txt
 
 ## Run it
 
-These need no broker account:
+These need no broker account. They download their prices from Binance the first time:
+
+| Command | What it does |
+|---|---|
+| `python crypto_alpha/scripts/deep_analysis.py` | Backtests the crypto strategies |
+| `python crypto_alpha/scripts/fraud_detection.py` | Runs the coin-flip tests |
+
+The stock prices aren't in the repo, because Interactive Brokers doesn't allow passing them on. With your own account and IB Gateway running, `python scripts/download_10yr_data.py` fetches them. For all 11 stocks and funds that takes about 18 hours, because the broker limits how fast you can ask. You can stop it and carry on with `--resume`. For Apple alone (`--symbols AAPL`) it takes about an hour and a half. Then these work:
 
 | Command | What it does |
 |---|---|
 | `python scripts/validate_wheel.py --symbol AAPL` | Puts one options strategy through the check, in a few seconds |
 | `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. Takes about 18 minutes with eight processes |
-| `python crypto_alpha/scripts/deep_analysis.py` | Backtests the crypto strategies, after downloading prices from Binance |
-| `python crypto_alpha/scripts/fraud_detection.py` | Runs the coin-flip tests |
 
 These need Interactive Brokers' TWS or IB Gateway running:
 
@@ -137,7 +142,6 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - `wheel-live` assumes that every order it sends gets filled. If a sale is refused or never fills, it later buys back an option it never sold. If a buy-back never fills, it sells the next option on top of the old one. Compare your positions at Interactive Brokers after every trade.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
-- Three older reports in `backtest_results/` haven't been run again since the stock backtester was fixed. It made all of `validated_backtest_results.txt`, and the last part of `full_backtest_2026-02-18.txt` and `volatile_backtest_2026-02-19.txt`.
 - The crypto backtester has the same two mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
 - ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
@@ -154,3 +158,5 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - [Changelog](CHANGELOG.md)
 
 This is my own research, not investment advice.
+
+[MIT licence](LICENSE).
