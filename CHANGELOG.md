@@ -23,6 +23,9 @@ date and short SHA.
   every decision, and sends nothing while they differ. It used to count every
   order as filled. After a refused sale it bought back an option it never
   sold, and after a buy-back that didn't fill it sold the next one on top.
+  While an option is open, only that option has to agree.
+- `wheel-live` refuses `--dte` below 32. With less it could sell an option
+  and buy it back a day later.
 - `wheel-live` knows when its option really expires. It used to be up to 17
   days off. It also sells the next option a day after the last one is gone,
   and no longer counts Saturday and Sunday as trading days.

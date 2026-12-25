@@ -162,13 +162,17 @@ class LiveWheelAdapter:
 
         believed = Counter(self._held_before)
         believed[None, None, None] += self.wheel.stock_qty
+        compared = held.keys() | believed.keys()
         if self.wheel.short_option is not None:
             spec = self._current_short_spec
-            believed[spec.expiry, spec.right, spec.strike] -= self.wheel.short_option.contracts
+            option = (spec.expiry, spec.right, spec.strike)
+            believed[option] -= self.wheel.short_option.contracts
+            compared = {option}  # only its buy-back can be sent now, and nothing else should stop that
 
         differ = [
-            holding for holding in held.keys() | believed.keys()
-            if held[holding] != believed[holding] and (holding[0] or today) >= today  # an expired option disappears by itself
+            holding for holding in compared
+            if held[holding] != believed[holding]
+            and (held[holding] or (holding[0] or today) >= today)  # an expired option may already be gone
         ]
         for holding in differ:
             log.error(

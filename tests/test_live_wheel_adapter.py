@@ -8,6 +8,7 @@ from itertools import cycle
 
 import pytest
 
+from trading_algo import cli
 from trading_algo.broker.base import MarketDataSnapshot, Position
 from trading_algo.broker.sim import SimBroker
 from trading_algo.config import TradingConfig
@@ -15,7 +16,7 @@ from trading_algo.engine import Engine, default_risk_manager
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orders import TradeIntent
 from trading_algo.quant_core.strategies.options.live_wheel_adapter import LiveWheelAdapter, LiveWheelConfig
-from trading_algo.quant_core.strategies.options.wheel import WheelConfig
+from trading_algo.quant_core.strategies.options.wheel import WheelConfig, WheelStrategy
 from trading_algo.strategy.base import StrategyContext
 
 SHARES = InstrumentSpec("STK", "SOFI")
@@ -57,9 +58,22 @@ class Account:
             self.now += timedelta(days=3 if self.now.weekday() == 5 else 1)
         return evenings
 
+    def trade_until(self, end: datetime) -> list[list[TradeIntent]]:
+        """The same for all evenings before `end`, with a price that goes up and down."""
+        evenings = []
+        prices = cycle([20.0, 20.5])
+        while self.now < end:
+            evenings += self.trade([next(prices)])
+        return evenings
+
 
 def sides(evenings: list[list[TradeIntent]]) -> list[str]:
     return [order.side for evening in evenings for order in evening]
+
+
+def last_evening(order: TradeIntent) -> datetime:
+    """The evening after an option's last trading day, which is the next day in UTC."""
+    return datetime.strptime(order.instrument.expiry, "%Y%m%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
 
 
 def test_buys_back_as_many_contracts_as_it_sold() -> None:
@@ -79,14 +93,33 @@ def test_sells_the_next_option_a_day_after_the_buy_back() -> None:
 
 def test_sends_nothing_after_a_refused_sale(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("ERROR")
-    evenings = Account(fills=lambda order: False).trade(CHOPPY + RISE)
-    assert sides(evenings) == ["SELL"]
+    account = Account(fills=lambda order: False)
+    [[sale]] = account.trade(CHOPPY)[-1:]
+    assert sides(account.trade_until(last_evening(sale))) == []
     assert "the account has 0 and the strategy believes in -4" in caplog.text
 
 
+def test_sends_nothing_after_a_partly_filled_sale() -> None:
+    account = Account(fills=lambda order: False)
+    [[sale]] = account.trade(CHOPPY)[-1:]
+    assert sale.quantity > 1
+    account.add(sale.instrument, -1)
+    assert sides(account.trade(RISE)) == []
+
+
 def test_sends_nothing_after_a_buy_back_that_never_filled() -> None:
-    evenings = Account(fills=lambda order: order.side == "SELL").trade(CHOPPY + RISE)
-    assert sides(evenings) == ["SELL", "BUY"]
+    """Not even on the option's last evening. The account still has it then, and it can be exercised that night."""
+    account = Account(fills=lambda order: order.side == "SELL")
+    sale, buy_back = [order for evening in account.trade(CHOPPY + RISE) for order in evening]
+    assert (sale.side, buy_back.side) == ("SELL", "BUY")
+    assert sides(account.trade_until(last_evening(sale) + timedelta(days=1))) == []
+
+
+def test_buys_back_but_sells_nothing_new_when_the_shares_have_changed() -> None:
+    account = Account()
+    account.trade(CHOPPY)
+    account.add(SHARES, 0.35)  # from a reinvested dividend
+    assert sides(account.trade(RISE)) == ["BUY"]
 
 
 def test_goes_on_when_a_late_order_has_filled() -> None:
@@ -101,10 +134,7 @@ def test_never_sells_a_call_without_the_shares() -> None:
     """The strategy guesses from the last price that its put was exercised. The account knows."""
     account = Account(profit_target=0.0, roll_dte=0)
     [[put]] = account.trade(CHOPPY)[-1:]
-    expiry = datetime.strptime(put.instrument.expiry, "%Y%m%d").replace(tzinfo=timezone.utc)
-    prices = cycle([20.0, 20.5])
-    while account.now <= expiry:
-        assert sides(account.trade([next(prices)])) == []
+    assert sides(account.trade_until(last_evening(put))) == []
     account.positions.clear()
     assert sides(account.trade([18.0, 18.5] * 3)) == []
     assert account.adapter.wheel.stock_qty == put.quantity * 100
@@ -127,6 +157,36 @@ def test_leaves_what_the_account_held_before_alone() -> None:
     account.add(SHARES, 300)
     account.add(InstrumentSpec("OPT", "SOFI", expiry="20260109", right="C", strike=15.0), 2)  # gone after four days
     assert sides(account.trade(CHOPPY + RISE))[:3] == ["SELL", "BUY", "SELL"]
+
+
+def test_other_stocks_in_the_account_do_not_matter() -> None:
+    account = Account()
+    account.trade(CHOPPY)
+    account.add(InstrumentSpec("STK", "AAPL"), 5)
+    assert sides(account.trade(RISE))[:2] == ["BUY", "SELL"]
+
+
+@pytest.mark.parametrize("minutes", [0, 785])
+def test_knows_when_its_option_really_expires(minutes: int) -> None:
+    """Also when the program looks later in the day, for example after a start at 8 in the morning."""
+    account = Account()
+    account.now += timedelta(minutes=minutes)
+    [[sale]] = account.trade(CHOPPY)[-1:]
+    assert account.adapter.wheel.short_option.expiry == last_evening(sale)
+
+
+def test_refuses_a_target_that_can_be_too_close() -> None:
+    args = cli.build_parser().parse_args(["wheel-live", "--broker", "sim", "--symbol", "SOFI", "--dte", "31", "--once"])
+    with pytest.raises(SystemExit, match="at least 32"):
+        args.func(args)
+
+
+def test_the_backtest_still_sells_the_next_option_on_the_same_day() -> None:
+    wheel = WheelStrategy(WheelConfig(min_iv_rank=0.0, trend_sma_period=0))
+    day = datetime(2026, 1, 5)
+    wheel.on_bar(day, 20.0, 0.5, 50.0)
+    events = wheel.on_bar(day + timedelta(days=31), 20.0, 0.5, 50.0)
+    assert [event.event_type for event in events] == ["close_put_profit_target", "sell_put"]
 
 
 def test_skips_the_evenings_after_a_day_without_trading() -> None:

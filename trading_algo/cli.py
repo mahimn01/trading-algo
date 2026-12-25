@@ -847,6 +847,10 @@ def _cmd_wheel_live(args: argparse.Namespace) -> int:
         LiveWheelConfig,
     )
 
+    # The nearest monthly expiry can be 17 days before the wanted day, and the wheel buys back 14 days before the end
+    if int(args.dte) < 32:
+        raise SystemExit("--dte must be at least 32. With less, wheel-live can sell an option and buy it back a day later.")
+
     if args.broker == "ibkr":
         _assert_ibkr_order_authorized(cfg, args.confirm_token)
 
@@ -1965,7 +1969,7 @@ def build_parser() -> argparse.ArgumentParser:
     wl.add_argument("--capital", default="10000", help="Initial capital for sizing")
     wl.add_argument("--put-delta", default="0.30", help="Target put delta")
     wl.add_argument("--call-delta", default="0.30", help="Target call delta")
-    wl.add_argument("--dte", default="45", help="Target DTE for short options")
+    wl.add_argument("--dte", default="45", help="Target DTE for short options, at least 32")
     wl.add_argument("--profit-target", default="0.50", help="Close at N%% profit")
     wl.add_argument("--min-iv-rank", default="25", help="Minimum IV rank to open")
     wl.add_argument("--use-mkt", action="store_true", help="Use MKT orders instead of LMT")
