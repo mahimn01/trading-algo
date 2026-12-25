@@ -101,6 +101,11 @@ def test_cost_adjust_nan_bps_never_free():
 # survivorship.py
 # --------------------------------------------------------------------------
 
+needs_r3000 = pytest.mark.skipif(not any(Path(survivorship.DATA_DIR).glob("*.parquet")),
+                                 reason="needs the R3000 prices, which are not in the repository")
+
+
+@needs_r3000
 def test_panel_is_all_survivors():
     share, n_surv, n_total = survivorship.share_survivors()
     assert n_total > 1500
@@ -120,6 +125,7 @@ def test_haircut_is_exact_annual_drag():
     assert abs(drop - 0.02) < 1e-9
 
 
+@needs_r3000
 def test_bound_verdict_mentions_upper_bound():
     b = survivorship.build_bound(try_network=False)
     v = b.verdict()

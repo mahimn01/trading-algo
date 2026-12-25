@@ -10,3 +10,4 @@ pyarrow>=15.0.0
 pandas>=2.0.0
 pytz
 statsmodels>=0.14.0
+httpx
