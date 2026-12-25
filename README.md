@@ -47,9 +47,9 @@ Five of the stock strategies together made 71% in a backtest from 2016 to Februa
 
 This page used to say 151%. That was too high, because the backtester had two mistakes. It saw a little of the next day's prices, and it got slippage backwards when it sold part of a position. Without the first mistake the result is 80%, and without both it is 71%. Even that is too good, because seven of the eleven stocks and funds were picked knowing how they had done.
 
-Split into 14 test windows, the average Sharpe ratio was -0.63, and only three of the windows were above zero ([full report](backtest_results/10yr_validated_report.txt)). The report calls this "ROBUST" and "SIGNIFICANT", but both labels are wrong. [Known issues](#known-issues) says why.
+Split into 14 test windows, the average Sharpe ratio was -0.73, and only three of the windows were above zero ([full report](backtest_results/10yr_validated_report.txt)). The deflated Sharpe ratio is 0.18, and it would have to be above 0.95.
 
-The nine crypto strategies together had a Sharpe ratio of 0.28 in my last run, from March 2026. Holding Bitcoin had 0.80. Only three of the nine made money on their own. The output of that run isn't in the repo. Don't rely on these numbers, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
+The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result either, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
 
 Neither group has a report from the check yet.
 
@@ -101,7 +101,7 @@ These need no broker account:
 | Command | What it does |
 |---|---|
 | `python scripts/validate_wheel.py --symbol AAPL` | Puts one options strategy through the check, in a few seconds |
-| `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. Takes about 23 minutes with eight processes. The saved run took 39 with one |
+| `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. Takes about 18 minutes with eight processes |
 | `python crypto_alpha/scripts/deep_analysis.py` | Backtests the crypto strategies, after downloading prices from Binance |
 | `python crypto_alpha/scripts/fraud_detection.py` | Runs the coin-flip tests |
 
@@ -137,8 +137,6 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - `wheel-live` assumes that every order it sends gets filled. If a sale is refused or never fills, it later buys back an option it never sold. If a buy-back never fills, it sells the next option on top of the old one. Compare your positions at Interactive Brokers after every trade.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
-- Some labels in the ten-year report are wrong. "ACCEPTABLE" and "ROBUST" come from dividing by Sharpe ratios that are negative or close to zero. "SIGNIFICANT" mixes a yearly Sharpe ratio with daily data, and random returns with no skill got that label about 45% of the time. The t-test right below it says the result could be luck. The title also says eight strategies, but it runs five.
-- In the 14 windows of the ten-year test, the prices of TLT, a bond fund, start and end about a month later than the others, because the script cuts by position in the file and TLT's file starts later. So every window but the last ends with a month in which only TLT's price moves. With the dates lined up, the average Sharpe ratio is -0.73 instead of -0.63, and the same three windows are above zero. The report's tables for single periods have this problem too. The ten-year total doesn't.
 - Three older reports in `backtest_results/` haven't been run again since the stock backtester was fixed. It made all of `validated_backtest_results.txt`, and the last part of `full_backtest_2026-02-18.txt` and `volatile_backtest_2026-02-19.txt`.
 - The crypto backtester has the same two mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.

@@ -722,7 +722,7 @@ def main() -> None:
         from trading_algo.quant_core.validation.pbo import DeflatedSharpe
         ds = DeflatedSharpe()
         ds_result = ds.calculate(
-            observed_sharpe=best.oos_sharpe,
+            observed_sharpe=best.oos_sharpe / np.sqrt(252),
             n_trials=len(combo_results),
             n_observations=n_daily,
         )

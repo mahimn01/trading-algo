@@ -298,13 +298,14 @@ class BacktestValidator:
         expected_max = np.sqrt(2 * np.log(n_trials))
 
         # Variance of Sharpe ratio estimator
-        # Var(SR) ≈ (1 + 0.5 * SR^2) / T
-        var_sr = (1 + 0.5 * observed_sharpe**2) / n_observations
+        # Var(SR) ≈ (1 + 0.5 * SR^2) / T, with SR per day like the T observations
+        daily_sharpe = observed_sharpe / SQRT_252
+        var_sr = (1 + 0.5 * daily_sharpe**2) / n_observations
         std_sr = np.sqrt(var_sr)
 
         # Deflated Sharpe = (Observed - Expected) / std
         if std_sr > EPSILON:
-            deflated = (observed_sharpe - expected_max * std_sr) / std_sr
+            deflated = (daily_sharpe - expected_max * std_sr) / std_sr
             # Convert to probability
             p_value = 1 - norm.cdf(deflated)
             # Return adjusted Sharpe (original * (1 - p_value))

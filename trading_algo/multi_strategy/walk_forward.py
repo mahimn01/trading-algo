@@ -166,7 +166,7 @@ class WalkForwardValidator:
             ds = DeflatedSharpe()
             sharpe_obs = self._compute_sharpe(returns)
             ds_result = ds.calculate(
-                observed_sharpe=sharpe_obs,
+                observed_sharpe=sharpe_obs / np.sqrt(252),
                 n_trials=self.n_folds,
                 n_observations=len(returns),
             )

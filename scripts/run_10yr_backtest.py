@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-10-Year Enterprise-Grade Validated Backtest
+10-Year Backtest
 
-Comprehensive walk-forward backtest of Combo B (8-strategy ensemble) over
+Comprehensive walk-forward backtest of Combo B (five strategies) over
 10 years of 5-minute IBKR data (2016-01-01 to 2026-02-25).
 
 Outputs:
@@ -26,10 +26,12 @@ import os
 import sys
 import time
 import traceback
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, date, timedelta
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -63,6 +65,7 @@ from trading_algo.multi_strategy.adapters import (
 from trading_algo.quant_core.data.ibkr_data_loader import load_universe_data
 from trading_algo.quant_core.strategies.pure_momentum import MomentumConfig
 from trading_algo.quant_core.strategies.regime_transition import TransitionConfig
+from trading_algo.quant_core.validation.pbo import DeflatedSharpe
 from trading_algo.orchestrator.config import OrchestratorConfig
 
 # ---------------------------------------------------------------------------
@@ -98,6 +101,9 @@ COMBO_B_STRATEGIES = [
     "Orchestrator", "PairsTrading", "PureMomentum",
     "CrossAssetDivergence", "FlowPressure",
 ]
+
+# Combo B is the best of the four that run_validated_backtest.py compared
+COMBOS_COMPARED = 4
 
 # Market regime date ranges
 REGIME_DEFINITIONS = [
@@ -149,16 +155,15 @@ def _run_single_backtest(args: tuple):
         # Resolve the slice
         if slice_spec[0] == "index":
             _, start_idx, end_idx = slice_spec
-            bar_slices = {sym: bars[start_idx:end_idx] for sym, bars in bar_data.items()}
         elif slice_spec[0] == "date":
             _, start_dt, end_dt = slice_spec
             ref_sym = max(bar_data, key=lambda s: len(bar_data[s]))
             ref_bars = bar_data[ref_sym]
             start_idx = _date_to_bar_index_fast(ref_bars, start_dt)
             end_idx = min(_date_to_bar_index_fast(ref_bars, end_dt), len(ref_bars))
-            bar_slices = {sym: bars[start_idx:end_idx] for sym, bars in bar_data.items()}
         else:
             return f"ERROR: unknown slice_spec type: {slice_spec[0]}"
+        bar_slices = slice_bar_data(bar_data, start_idx, end_idx)
 
         _, runner = build_controller_and_runner(
             strategy_names, entropy_filter=entropy_filter,
@@ -268,8 +273,19 @@ def slice_bar_data(
     start_idx: int,
     end_idx: int,
 ) -> Dict[str, List[BarObject]]:
-    """Slice all symbols' bar lists by index range."""
-    return {sym: bars[start_idx:end_idx] for sym, bars in data.items()}
+    """
+    Cut every symbol to the same stretch of time.
+
+    The indices count the bars of the symbol with the most bars. Other symbols
+    can start later (TLT does), so the same indices would give them other dates.
+    """
+    ref_bars = max(data.values(), key=len)
+    bar_time = attrgetter("timestamp")
+    start, end = bar_time(ref_bars[start_idx]), bar_time(ref_bars[end_idx - 1])
+    return {
+        sym: bars[bisect_left(bars, start, key=bar_time):bisect_right(bars, end, key=bar_time)]
+        for sym, bars in data.items()
+    }
 
 
 def filter_trading_symbols(data: Dict[str, List[BarObject]]) -> Dict[str, List[BarObject]]:
@@ -944,29 +960,19 @@ def compute_deflated_sharpe(
     kurtosis: float = 3.0,
 ) -> Tuple[float, float]:
     """
-    Compute Deflated Sharpe Ratio.
+    Compute Deflated Sharpe Ratio from the annualized Sharpe ratio.
 
-    Returns (DSR, p-value).
+    Returns (DSR, p-value). As in the report card, the DSR is a probability
+    and has to be above 0.95.
     """
-    try:
-        from trading_algo.quant_core.validation.pbo import DeflatedSharpe
-        ds = DeflatedSharpe()
-        result = ds.calculate(
-            observed_sharpe=observed_sharpe,
-            n_trials=n_trials,
-            n_observations=n_daily_obs,
-            skewness=skewness,
-            kurtosis=kurtosis,
-        )
-        return result.deflated_sharpe, result.p_value
-    except Exception:
-        # Fallback simplified DSR
-        if n_trials < 2 or n_daily_obs < 10:
-            return observed_sharpe, 1.0
-        sr_benchmark = np.sqrt(2 * np.log(n_trials)) / np.sqrt(n_daily_obs)
-        dsr = (observed_sharpe - sr_benchmark) / (1.0 / np.sqrt(n_daily_obs))
-        p_value = 1.0 - float(sp_stats.norm.cdf(dsr))
-        return float(dsr), float(p_value)
+    result = DeflatedSharpe().calculate(
+        observed_sharpe=observed_sharpe / np.sqrt(252),
+        n_trials=n_trials,
+        n_observations=n_daily_obs,
+        skewness=skewness,
+        kurtosis=kurtosis,
+    )
+    return 1 - result.p_value, result.p_value
 
 
 # =========================================================================
@@ -1008,8 +1014,8 @@ def generate_text_report(
 
     # ── Section 0: Header ─────────────────────────────────────────────
     lines.append(sep("#"))
-    lines.append(f"#  10-YEAR ENTERPRISE-GRADE VALIDATED BACKTEST REPORT")
-    lines.append(f"#  Combo B: 8-Strategy Ensemble")
+    lines.append(f"#  10-YEAR BACKTEST REPORT")
+    lines.append(f"#  Combo B: {len(COMBO_B_STRATEGIES)} strategies")
     lines.append(f"#  {START_DATE} to {END_DATE}")
     lines.append(sep("#"))
     lines.append(f"  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -1044,7 +1050,7 @@ def generate_text_report(
 
     if hard_split.oos_result:
         lines.append(f"  OOS Sharpe (2023-2026):  {hard_split.oos_result.sharpe_ratio:+.3f}")
-    lines.append(f"  Deflated Sharpe Ratio:   {dsr_value:+.3f}  (p={dsr_pval:.4f})")
+    lines.append(f"  Deflated Sharpe Ratio:   {dsr_value:.3f}  (has to be above 0.95)")
 
     # ── Section 2: Data Coverage Table ────────────────────────────────
     heading(2, "DATA COVERAGE TABLE")
@@ -1101,7 +1107,9 @@ def generate_text_report(
 
         sr_degrade = oos_r.sharpe_ratio / is_r.sharpe_ratio if abs(is_r.sharpe_ratio) > 0.01 else 0.0
         lines.append(f"\n  Sharpe Degradation Ratio: {sr_degrade:.3f}")
-        if sr_degrade > 0.5:
+        if is_r.sharpe_ratio <= 0:
+            lines.append("  Assessment: NO EDGE -- the IS Sharpe is not positive, so the ratio says nothing")
+        elif sr_degrade > 0.5:
             lines.append("  Assessment: ACCEPTABLE -- OOS retains >50% of IS edge")
         else:
             lines.append("  Assessment: DEGRADED -- significant overfitting risk")
@@ -1150,7 +1158,9 @@ def generate_text_report(
         lines.append(f"  Avg OOS/IS ratio:          {float(np.mean(ratios)):.3f}")
         lines.append(f"  Median OOS/IS ratio:       {float(np.median(ratios)):.3f}")
 
-        if float(np.mean(ratios)) > 0.5:
+        if float(np.mean(oos_sharpes)) <= 0:
+            lines.append("  Assessment: NO EDGE -- the mean OOS Sharpe is not positive, so the ratios say nothing")
+        elif float(np.mean(ratios)) > 0.5:
             lines.append("  Assessment: ROBUST -- avg OOS/IS ratio above 0.5")
         else:
             lines.append("  Assessment: MARGINAL -- avg OOS/IS ratio below 0.5")
@@ -1254,9 +1264,9 @@ def generate_text_report(
     heading(11, "STATISTICAL VALIDATION")
     n_daily_obs = len(fr.daily_returns)
     lines.append(f"  Observed Sharpe Ratio:       {fr.sharpe_ratio:+.3f}")
-    lines.append(f"  Number of trials tested:     1 (single combo)")
+    lines.append(f"  Number of trials tested:     {COMBOS_COMPARED} (the combos compared before picking this one)")
     lines.append(f"  Number of daily observations:{n_daily_obs}")
-    lines.append(f"  Deflated Sharpe Ratio:       {dsr_value:+.3f}")
+    lines.append(f"  Deflated Sharpe Ratio:       {dsr_value:.3f}  (has to be above 0.95)")
     lines.append(f"  DSR p-value:                 {dsr_pval:.4f}")
     if dsr_pval < 0.05:
         lines.append("  Conclusion: SIGNIFICANT at 5% level -- low overfitting risk")
@@ -1355,7 +1365,7 @@ def generate_text_report(
 
     # ── Footer ────────────────────────────────────────────────────────
     lines.append(sep())
-    lines.append("  END OF 10-YEAR ENTERPRISE BACKTEST REPORT")
+    lines.append("  END OF 10-YEAR BACKTEST REPORT")
     lines.append(sep())
     lines.append("")
 
@@ -1578,8 +1588,8 @@ def main() -> None:
 
     print()
     print("#" * 70)
-    print("#  10-YEAR ENTERPRISE-GRADE VALIDATED BACKTEST")
-    print("#  Combo B: 8-Strategy Ensemble")
+    print("#  10-YEAR BACKTEST")
+    print(f"#  Combo B: {len(COMBO_B_STRATEGIES)} strategies")
     print(f"#  {START_DATE} to {END_DATE}")
     print("#" * 70)
     print()
@@ -1637,11 +1647,9 @@ def main() -> None:
     benchmark_metrics = compute_benchmark_metrics(algo_daily, spy_daily)
 
     # Deflated Sharpe Ratio
-    # n_trials=1 since we are only testing Combo B here; the prior combo
-    # selection from run_validated_backtest.py tested 4 combos.
     dsr_value, dsr_pval = compute_deflated_sharpe(
         observed_sharpe=full_result.sharpe_ratio,
-        n_trials=4,  # 4 combos were tested in the selection step
+        n_trials=COMBOS_COMPARED,
         n_daily_obs=len(full_result.daily_returns),
         skewness=full_result.skewness,
         kurtosis=full_result.kurtosis + 3.0,  # excess -> raw

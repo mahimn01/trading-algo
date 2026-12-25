@@ -6,7 +6,7 @@ date and short SHA.
 
 ## 2026-12
 
-### Unreleased: order safety and two backtest fixes
+### Unreleased: order safety and backtest fixes
 
 - Cancelling works during a halt: `cancel-order`, `ibkr_tool cancel` and
   `ibkr_tool cancel-all`. Placing and changing orders stay refused.
@@ -29,6 +29,18 @@ date and short SHA.
 - Ran the ten-year backtest again. The return fell from 151.28% to 79.57%
   with the first of these two fixes and to 71.06% with both. The Sharpe
   ratio fell from 0.48 to 0.18 and 0.13.
+- The ten-year script cuts every symbol to the same dates in its windows and
+  its tables for single periods. TLT's prices start later, so TLT used to get
+  other dates than the rest. The average Sharpe ratio of the 14 windows went
+  from -0.63 to -0.73. The total return is the same.
+- The deflated Sharpe ratio is worked out from the daily Sharpe ratio. The
+  ten-year script, `run_validated_backtest.py`, `WalkForwardValidator` and
+  `BacktestValidator` gave it the yearly one, which made almost every result
+  look certain. For the ten-year test it is 0.184 and would have to be above
+  0.95. The reports in `validation_reports/` always had this right.
+- The ten-year report says "NO EDGE" when the Sharpe ratio it compares with
+  isn't above zero. It used to say "ACCEPTABLE" and "ROBUST".
+- The tests run on GitHub on every push, with Python 3.11 and 3.13.
 
 ## 2026-10
 

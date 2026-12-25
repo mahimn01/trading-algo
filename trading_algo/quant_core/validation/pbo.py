@@ -340,7 +340,7 @@ class DeflatedSharpe:
     Usage:
         dsr = DeflatedSharpe()
         result = dsr.calculate(
-            observed_sharpe=1.5,
+            observed_sharpe=1.5 / np.sqrt(252),
             n_trials=100,
             n_observations=252*5,
         )
@@ -371,7 +371,8 @@ class DeflatedSharpe:
         Calculate Deflated Sharpe Ratio.
 
         Args:
-            observed_sharpe: Observed annualized Sharpe ratio
+            observed_sharpe: Observed Sharpe ratio per return, not annualized.
+                For daily returns, divide the annualized one by sqrt(252).
             n_trials: Number of strategy variations tested
             n_observations: Number of return observations
             skewness: Return skewness (0 for normal)
