@@ -181,8 +181,7 @@ class LiveWheelAdapter:
             elif ev.event_type.startswith("close_put") or ev.event_type.startswith("close_call"):
                 if self._current_short_spec is not None:
                     buyback = ev.details.get("buyback", 0.0)
-                    contracts = self.wheel.short_option.contracts if self.wheel.short_option else 1
-                    intents.append(self._make_intent(self._current_short_spec, "BUY", contracts, buyback, snap))
+                    intents.append(self._make_intent(self._current_short_spec, "BUY", ev.details["contracts"], buyback, snap))
                     self._current_short_spec = None
                 else:
                     log.warning("Wheel: close event but no tracked short spec: %s", ev.event_type)

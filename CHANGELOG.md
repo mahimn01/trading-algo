@@ -17,6 +17,8 @@ date and short SHA.
   need `TRADING_LIVE_ENABLED=true`. They also follow `TRADING_DRY_RUN`,
   `TRADING_CONSTITUTION_REQUIRED` and `TRADING_CONFIRM_TOKEN_REQUIRED`. New
   option `run.py --confirm-token`.
+- `wheel-live` buys back as many contracts as it sold. It used to buy back
+  the number of its next trade, or 1.
 - `data/audit` and `data/idempotency.sqlite` are always in the project
   folder. They used to be in the folder a command was started from, and
   files left there are no longer read.

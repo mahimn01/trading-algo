@@ -537,6 +537,7 @@ class WheelStrategy:
             event_type=f"close_{opt.option_type}_{reason}",
             details={
                 "strike": opt.strike,
+                "contracts": opt.contracts,
                 "entry_premium": round(opt.premium_per_share, 4),
                 "buyback": round(buyback_price, 4),
                 "underlying": round(price, 2),

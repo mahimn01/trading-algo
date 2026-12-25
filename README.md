@@ -134,7 +134,7 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 
 ## Known issues
 
-- `wheel-live` can buy back the wrong number of contracts when it closes an option. It uses the number of its next trade, or 1, instead of the number it sold. Compare your positions at Interactive Brokers after every close.
+- `wheel-live` assumes that every order it sends gets filled. If a sale is refused or never fills, it later buys back an option it never sold. If a buy-back never fills, it sells the next option on top of the old one. Compare your positions at Interactive Brokers after every trade.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
 - Some labels in the ten-year report are wrong. "ACCEPTABLE" and "ROBUST" come from dividing by Sharpe ratios that are negative or close to zero. "SIGNIFICANT" mixes a yearly Sharpe ratio with daily data, and random returns with no skill got that label about 45% of the time. The t-test right below it says the result could be luck. The title also says eight strategies, but it runs five.
