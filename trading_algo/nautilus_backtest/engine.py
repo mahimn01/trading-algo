@@ -129,11 +129,8 @@ def explicit_controller_config(
 ) -> ControllerConfig:
     """A controller config whose limits do not fight the execution layer.
 
-    The controller adds new targets on top of existing weights when it checks
-    its single-symbol and gross caps, so a strategy re-sending the same target
-    gets capped and its position shrinks. The caps here are wide enough never
-    to bind. Position and gross limits are enforced on the resulting trades by
-    ``SizingRules`` instead.
+    The caps here are wide enough never to bind. Position and gross limits are
+    enforced on the resulting trades by ``SizingRules`` instead.
     """
     weight = 1.0 / len(strategy_names)
     return ControllerConfig(

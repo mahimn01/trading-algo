@@ -340,25 +340,56 @@ class TestConflictResolution:
 # ────────────────────────────────────────────────────────────────────────
 
 class TestPortfolioLimits:
-    def test_single_symbol_cap(self):
+    """A target weight is the size to end up with. It is not added to what is held."""
+
+    @pytest.mark.parametrize("held, direction, wish, expected", [
+        (0.08, 1, 0.25, 0.10),   # too large
+        (0.10, 1, 0.10, 0.10),   # the same again
+        (0.10, 1, 0.04, 0.04),   # smaller
+        (0.10, -1, 0.10, 0.10),  # the other way round
+    ])
+    def test_single_symbol_cap(self, held, direction, wish, expected):
         cfg = ControllerConfig(
             allocations={"A": StrategyAllocation(weight=1.0)},
             max_single_symbol_weight=0.10,
+            enable_vol_management=False,
         )
         ctrl = MultiStrategyController(cfg)
-        # Simulate existing position
-        ctrl._current_positions["AAPL"] = 0.08
+        ctrl._current_positions["AAPL"] = held
 
-        big_sig = StrategySignal(
-            strategy_name="A", symbol="AAPL", direction=1,
-            target_weight=0.10, confidence=0.8,
+        sig = StrategySignal(
+            strategy_name="A", symbol="AAPL", direction=direction,
+            target_weight=wish, confidence=0.8,
         )
-        ctrl.register(StubStrategy("A", signals=[big_sig]))
+        ctrl.register(StubStrategy("A", signals=[sig]))
         result = ctrl.generate_signals(["AAPL"], datetime.now())
 
-        if result:
-            # Weight should be capped to headroom: 0.10 - 0.08 = 0.02
-            assert result[0].target_weight <= 0.02 + 1e-9
+        assert [(s.direction, s.target_weight) for s in result] == [(direction, pytest.approx(expected))]
+
+    @pytest.mark.parametrize("limits", [
+        {"max_portfolio_positions": 2},
+        {"max_gross_exposure": 0.30},
+    ])
+    def test_full_portfolio_can_still_change(self, limits):
+        """What is held or leaves needs no extra room."""
+        cfg = ControllerConfig(
+            allocations={"A": StrategyAllocation(weight=1.0)},
+            enable_vol_management=False,
+            **limits,
+        )
+        ctrl = MultiStrategyController(cfg)
+        ctrl._current_positions = {"AAPL": 0.15, "MSFT": 0.15}
+
+        ctrl.register(StubStrategy("A", signals=[
+            StrategySignal(strategy_name="A", symbol="AAPL", direction=1, target_weight=0.05, confidence=0.8),
+            StrategySignal(strategy_name="A", symbol="MSFT", direction=0, target_weight=0.0, confidence=0.8),
+            StrategySignal(strategy_name="A", symbol="GOOG", direction=1, target_weight=0.15, confidence=0.8),
+        ]))
+        result = ctrl.generate_signals(["AAPL", "MSFT", "GOOG"], datetime.now())
+
+        assert {s.symbol: s.direction * s.target_weight for s in result} == pytest.approx(
+            {"AAPL": 0.05, "MSFT": 0.0, "GOOG": 0.15}
+        )
 
     def test_max_positions_limit(self):
         cfg = ControllerConfig(

@@ -70,7 +70,7 @@ class SizingRules:
     """Position sizing, matching ``MultiStrategyBacktestRunner._open_position``.
 
     ``max_gross_exposure`` only limits trades that increase exposure, so it
-    never blocks a reduction (the runner's version does).
+    never blocks a reduction.
     """
 
     max_position_pct: float = 0.25

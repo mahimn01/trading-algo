@@ -39,8 +39,8 @@ def compute_backtest_metrics(
         timestamps: List of timestamps corresponding to daily returns.
         trades: List of trade dicts from the runner.
         signals_by_strategy: Dict of strategy_name -> signal count.
-        closed_trades: Total number of closed round-trip trades.
-        winning_trades: Number of profitable closed trades.
+        closed_trades: Number of trades that closed a position or a part of one.
+        winning_trades: Number of those that made money.
         initial_capital: Starting capital.
         risk_free_rate: Annual risk-free rate (default 4.5%).
         trading_days_per_year: 252 for equities, 365 for crypto.
@@ -119,7 +119,8 @@ def compute_backtest_metrics(
         skewness = kurtosis = 0.0
 
     # ── Profit factor / Expectancy ──
-    trade_pnls = _extract_trade_pnls(trades)
+    # Only trades that close a position, or a part of one, carry a profit
+    trade_pnls = np.array([t["pnl"] for t in trades if "pnl" in t])
     if len(trade_pnls) > 0:
         wins = trade_pnls[trade_pnls > 0]
         losses = trade_pnls[trade_pnls < 0]
@@ -200,41 +201,3 @@ def compute_backtest_metrics(
         timestamps=timestamps,
         strategy_attribution=attribution,
     )
-
-
-def _extract_trade_pnls(trades: List[Dict]) -> np.ndarray:
-    """Extract per-trade P&L from the trade log.
-
-    Works with both equity trades (shares/BUY/SELL/COVER) and
-    crypto trades (size/CLOSE_LONG/CLOSE_SHORT with explicit pnl).
-    """
-    # Crypto trades have explicit PnL on close entries
-    explicit_pnls = [
-        t["pnl"] for t in trades
-        if "pnl" in t and t.get("side", "").startswith("CLOSE")
-    ]
-    if explicit_pnls:
-        return np.array(explicit_pnls)
-
-    # Equity trades: pair open/close by symbol
-    open_trades: Dict[str, List[Dict]] = {}
-    pnls: List[float] = []
-
-    for t in trades:
-        sym = t["symbol"]
-        if t["side"] in ("BUY", "SHORT"):
-            open_trades.setdefault(sym, []).append(t)
-        elif t["side"] in ("SELL", "COVER"):
-            opens = open_trades.get(sym, [])
-            if opens:
-                entry = opens.pop(0)
-                entry_price = entry["price"]
-                exit_price = t["price"]
-                shares = abs(entry.get("shares", entry.get("size", 0)))
-                if entry["side"] == "BUY":
-                    pnl = (exit_price - entry_price) * shares
-                else:
-                    pnl = (entry_price - exit_price) * shares
-                pnls.append(pnl)
-
-    return np.array(pnls) if pnls else np.array([])

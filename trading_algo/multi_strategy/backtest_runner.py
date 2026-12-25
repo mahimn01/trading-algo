@@ -296,6 +296,8 @@ class MultiStrategyBacktestRunner:
             self._update_equity()
             self._equity_curve.append(self._equity)
             self._timestamps.append(last_ts)
+            if daily_equity_open > 0:
+                self._daily_returns.append(self._equity / daily_equity_open - 1)
 
         if progress_callback:
             progress_callback(0.95, "Computing metrics...")
@@ -374,19 +376,19 @@ class MultiStrategyBacktestRunner:
         current_shares = self._positions.get(sig.symbol, 0.0)
         current_value = current_shares * price
 
-        # Delta needed to reach target
-        delta_dollar = target_dollar - current_value
-
-        # Check gross exposure limit
-        gross_exposure = sum(
+        # Check gross exposure limit. A position may always shrink or turn
+        # round, because that doesn't add any exposure.
+        other_gross = sum(
             abs(s * self._current_prices.get(sym, 0))
             for sym, s in self._positions.items()
+            if sym != sig.symbol
         )
-        max_new_exposure = self._equity * self.MAX_GROSS_EXPOSURE - gross_exposure
-        if abs(delta_dollar) > max_new_exposure and max_new_exposure > 0:
-            delta_dollar = np.sign(delta_dollar) * max_new_exposure
-        elif max_new_exposure <= 0:
-            return  # At exposure limit
+        room = self._equity * self.MAX_GROSS_EXPOSURE - other_gross
+        largest = max(room, abs(current_value))
+        target_dollar = max(-largest, min(largest, target_dollar))
+
+        # Delta needed to reach target
+        delta_dollar = target_dollar - current_value
 
         # Apply slippage against the trade, which is a sale when a long shrinks
         slippage = price * (self.config.slippage_bps / 10000)
@@ -408,6 +410,19 @@ class MultiStrategyBacktestRunner:
             cost = delta_shares * exec_price
 
         self._cash -= cost + commission
+
+        trade = {
+            "timestamp": timestamp,
+            "symbol": sig.symbol,
+            "side": "BUY" if delta_shares > 0 else "SELL",
+            "shares": delta_shares,
+            "price": exec_price,
+            "strategy": sig.strategy_name,
+        }
+        if current_shares * delta_shares < 0:
+            closed_shares = np.sign(current_shares) * min(abs(delta_shares), abs(current_shares))
+            trade["pnl"] = self._book_profit(sig.symbol, closed_shares, exec_price)
+        self._trades.append(trade)
 
         # Update position with VWAP tracking
         new_shares = current_shares + delta_shares
@@ -431,6 +446,11 @@ class MultiStrategyBacktestRunner:
                 self._position_costs[sig.symbol] = new_cost
                 self._position_sizes[sig.symbol] = new_size
                 self._position_prices[sig.symbol] = new_cost / new_size
+            elif new_shares * current_shares > 0:
+                # Selling a part: the rest keeps its entry price
+                entry_price = self._position_prices.get(sig.symbol, exec_price)
+                self._position_costs[sig.symbol] = abs(new_shares) * entry_price
+                self._position_sizes[sig.symbol] = abs(new_shares)
             else:
                 # New position or reversal: reset VWAP
                 self._position_prices[sig.symbol] = exec_price
@@ -440,14 +460,13 @@ class MultiStrategyBacktestRunner:
             if sig.symbol not in self._position_peaks:
                 self._position_peaks[sig.symbol] = exec_price
 
-        self._trades.append({
-            "timestamp": timestamp,
-            "symbol": sig.symbol,
-            "side": "BUY" if delta_shares > 0 else "SELL",
-            "shares": delta_shares,
-            "price": exec_price,
-            "strategy": sig.strategy_name,
-        })
+    def _book_profit(self, symbol: str, shares: float, price: float) -> float:
+        """Count a trade that closes shares, and return its profit before commission."""
+        pnl = (price - self._position_prices.get(symbol, price)) * shares
+        self._closed_trades += 1
+        if pnl > 0:
+            self._winning_trades += 1
+        return pnl
 
     def _close_position(
         self, symbol: str, timestamp: datetime, use_open: bool = False
@@ -471,13 +490,6 @@ class MultiStrategyBacktestRunner:
         proceeds = shares * exec_price - commission
         self._cash += proceeds
 
-        # Track win/loss
-        entry_price = self._position_prices.get(symbol, exec_price)
-        pnl = (exec_price - entry_price) * shares
-        self._closed_trades += 1
-        if pnl > 0:
-            self._winning_trades += 1
-
         self._trades.append({
             "timestamp": timestamp,
             "symbol": symbol,
@@ -485,6 +497,7 @@ class MultiStrategyBacktestRunner:
             "shares": -shares,
             "price": exec_price,
             "strategy": "exit",
+            "pnl": self._book_profit(symbol, shares, exec_price),
         })
 
         self._positions.pop(symbol, None)

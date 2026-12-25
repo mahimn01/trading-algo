@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -650,68 +650,41 @@ class MultiStrategyController:
         self,
         signals: List[StrategySignal],
     ) -> List[StrategySignal]:
-        """Enforce portfolio-wide exposure and concentration limits."""
-        # Group entry signals by symbol to check single-symbol limit
+        """
+        Enforce portfolio-wide exposure and concentration limits.
+
+        A target_weight is the size the symbol should end up with. It replaces
+        what is held in that symbol, so the limits must not add the two up.
+        """
         entry_signals = [s for s in signals if s.is_entry]
         exit_signals = [s for s in signals if s.is_exit]
+        leaving = {s.symbol for s in exit_signals}
+        held = {sym: w for sym, w in self._current_positions.items() if sym not in leaving}
 
         # Cap single-symbol weight
-        capped: List[StrategySignal] = []
-        for sig in entry_signals:
-            existing_weight = abs(self._current_positions.get(sig.symbol, 0.0))
-            headroom = max(0.0, self.config.max_single_symbol_weight - existing_weight)
-
-            if headroom <= 0:
-                logger.debug(
-                    "Skipping %s %s: already at max single-symbol weight",
-                    sig.symbol, sig.strategy_name,
-                )
-                continue
-
-            if sig.target_weight > headroom:
-                sig = StrategySignal(
-                    strategy_name=sig.strategy_name,
-                    symbol=sig.symbol,
-                    direction=sig.direction,
-                    target_weight=headroom,
-                    confidence=sig.confidence,
-                    stop_loss=sig.stop_loss,
-                    take_profit=sig.take_profit,
-                    entry_price=sig.entry_price,
-                    trade_type=sig.trade_type,
-                    metadata=sig.metadata,
-                )
-            capped.append(sig)
+        cap = self.config.max_single_symbol_weight
+        capped = [replace(s, target_weight=min(s.target_weight, cap)) for s in entry_signals]
 
         # Check total position count
-        current_count = len(self._current_positions)
-        max_new = max(0, self.config.max_portfolio_positions - current_count)
-        if len(capped) > max_new:
+        new = [s for s in capped if s.symbol not in held]
+        max_new = max(0, self.config.max_portfolio_positions - len(held))
+        if len(new) > max_new:
             # Keep highest-confidence signals
-            capped = sorted(capped, key=lambda s: s.confidence, reverse=True)[:max_new]
+            new = sorted(new, key=lambda s: s.confidence, reverse=True)[:max_new]
+            capped = [s for s in capped if s.symbol in held] + new
 
         # Check gross exposure
-        current_gross = sum(abs(w) for w in self._current_positions.values())
+        resized = {s.symbol for s in capped}
+        other_gross = sum(abs(w) for sym, w in held.items() if sym not in resized)
         new_gross = sum(s.target_weight for s in capped)
-        total_gross = current_gross + new_gross
 
-        if total_gross > self.config.max_gross_exposure:
-            scale = max(0.0, (self.config.max_gross_exposure - current_gross) / new_gross) if new_gross > 0 else 0.0
+        if other_gross + new_gross > self.config.max_gross_exposure:
+            scale = max(0.0, (self.config.max_gross_exposure - other_gross) / new_gross) if new_gross > 0 else 0.0
             capped = [
-                StrategySignal(
-                    strategy_name=s.strategy_name,
-                    symbol=s.symbol,
-                    direction=s.direction,
-                    target_weight=s.target_weight * scale,
-                    confidence=s.confidence,
-                    stop_loss=s.stop_loss,
-                    take_profit=s.take_profit,
-                    entry_price=s.entry_price,
-                    trade_type=s.trade_type,
-                    metadata=s.metadata,
-                )
+                replace(s, target_weight=s.target_weight * scale)
                 for s in capped
-                if s.target_weight * scale > 0.001  # Drop negligible signals
+                # Drop negligible signals, but never one that shrinks a position
+                if s.symbol in held or s.target_weight * scale > 0.001
             ]
 
         return exit_signals + capped
