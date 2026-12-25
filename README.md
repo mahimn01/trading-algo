@@ -43,11 +43,9 @@ The three that passed all sell options on the S&P 500. They earn a little most m
 
 ## How the strategies are doing
 
-Five of the stock strategies together made 71% in a backtest from 2016 to February 2026. Holding SPY, a fund that follows the S&P 500, made 237%.
+Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together made only a small part of that.
 
-This page used to say 151%. That was too high, because the backtester had two mistakes. It saw a little of the next day's prices, and it got slippage backwards when it sold part of a position. Without the first mistake the result is 80%, and without both it is 71%. Even that is too good, because seven of the eleven stocks and funds were picked knowing how they had done.
-
-Split into 14 test windows, the average Sharpe ratio was -0.73, and only three of the windows were above zero ([full report](backtest_results/10yr_validated_report.txt)). The deflated Sharpe ratio is 0.18, and it would have to be above 0.95.
+I'm not giving the exact number yet, because this page has had two wrong ones. It said 151%, and then 71% for an hour. The backtester had three mistakes. It saw a little of the next day's prices. It got slippage backwards when it sold part of a position. And a position near its limit couldn't shrink or turn round when a strategy asked for it. All three are fixed, and the new result goes here once it has been checked a second time. Until then the [full report](backtest_results/10yr_validated_report.txt) still has the third mistake in it.
 
 The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result either, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
 
@@ -75,7 +73,7 @@ The whole system is worthless if the backtests lie, so it got a lot of attention
 
 - A signal on one bar is filled at the next bar's open, not at the price that produced it.
 - Trades pay $0.0035 a share in commission and 0.02% in slippage.
-- The ten-year test is also cut into 14 back-to-back windows, so one lucky stretch can't hide the rest.
+- The ten-year test also runs 14 stretches of half a year on their own, each from a fresh start, so one lucky stretch can't hide the rest.
 - The crypto backtester also charges funding at the hours the exchanges do, and closes a position that runs out of margin.
 
 It gets tested too. [`fraud_detection.py`](crypto_alpha/scripts/fraud_detection.py) replaces the crypto signals with coin flips, which should make nothing, and doubles the costs, which should hurt. If the coin flips make money or the extra costs don't hurt, the backtester is lying. It also reverses every trade, which should lose money if the strategies are any good.
@@ -142,7 +140,9 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - `wheel-live` assumes that every order it sends gets filled. If a sale is refused or never fills, it later buys back an option it never sold. If a buy-back never fills, it sells the next option on top of the old one. Compare your positions at Interactive Brokers after every trade.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
-- The crypto backtester has the same two mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
+- The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
+- The prices for the ten-year test miss almost every Wednesday afternoon. The download script asked for the wrong hours. It is fixed, but the prices haven't been downloaded again.
+- When two strategies want different sizes of the same stock at different times, only the last one counts. Their wishes aren't added up.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
 - ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
 - Crypto funding data has gaps, depending on the exchange it comes from.

@@ -29,6 +29,24 @@ date and short SHA.
 - Ran the ten-year backtest again. The return fell from 151.28% to 79.57%
   with the first of these two fixes and to 71.06% with both. The Sharpe
   ratio fell from 0.48 to 0.18 and 0.13.
+- A target weight is the size a position should end up with. The controller
+  and the stock backtester added it to what was already held, so a position
+  near its limit couldn't shrink or turn round. The 71.06% above still has
+  this mistake and is far too high. Orders from `run.py` don't change,
+  because it never tells the controller what it holds.
+- The stock backtester counts every sale of a part of a position as a closed
+  trade, with the profit on those shares. It used to count only positions
+  that were sold completely, and the profit factor matched the wrong buys and
+  sales. The return of the last day is no longer left out.
+- The ten-year report compares with SPY at the same moments of the day, shows
+  how many bars are missing, and says that its windows are separate runs from
+  a fresh start. For each window it also gives the Sharpe ratio of the
+  ten-year run on the same dates. The deflated Sharpe ratio counts at least
+  12 setups that were tried. It used to count 4.
+- `download_10yr_data.py` gives Interactive Brokers the end time with its time
+  zone. Without one it was read as UTC, so the saved prices miss the
+  afternoon of 517 out of 522 Wednesdays. To get them, run it again with
+  `--no-resume`.
 - The ten-year script cuts every symbol to the same dates in its windows and
   its tables for single periods. TLT's prices start later, so TLT used to get
   other dates than the rest. The average Sharpe ratio of the 14 windows went
