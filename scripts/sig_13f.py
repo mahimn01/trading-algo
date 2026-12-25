@@ -86,7 +86,8 @@ FORM4_CACHE = ROOT / "data" / "insider_form4_cache"            # reuse cached co
 CACHE = ROOT / "data" / "inst_13f_cache"
 CACHE.mkdir(parents=True, exist_ok=True)
 
-UA = "Mahimn Patel quant research mahimn.patel.k@gmail.com"
+# The SEC refuses programs that don't say whose they are. Set SEC_CONTACT to your name and email address.
+UA = os.environ.get("SEC_CONTACT", "")
 
 # ---- backtest window / PIT params ----
 # 13F filing deadline: 45 calendar days after the quarter end (strict PIT stamp).
@@ -148,6 +149,8 @@ def _sec_get(url: str, *, allow_sec: bool, retries: int = 5) -> bytes:
             f"SEC crawl disabled (allow_sec=False). Would have fetched: {url}\n"
             f"Run later with SIG13F_ALLOW_SEC=1 (see module docstring)."
         )
+    if not UA:
+        raise SystemExit("Set SEC_CONTACT to your name and email address first. The SEC asks for it.")
     last_exc: Exception | None = None
     for attempt in range(retries):
         _throttle()

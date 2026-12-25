@@ -138,8 +138,9 @@ def try_source_delisted(timeout: float = 15.0) -> tuple[list[str] | None, str]:
     import urllib.request
 
     url = "https://www.sec.gov/files/company_tickers.json"
+    # The SEC refuses programs that don't say whose they are. Set SEC_CONTACT to your name and email address.
     req = urllib.request.Request(
-        url, headers={"User-Agent": "research mahimn.patel.k@gmail.com"})
+        url, headers={"User-Agent": os.environ.get("SEC_CONTACT", "")})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.load(r)

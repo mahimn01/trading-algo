@@ -47,7 +47,8 @@ ROOT = Path(__file__).resolve().parent.parent
 R3000_DIR = ROOT / "data" / "atlas_r3000"
 CACHE = ROOT / "data" / "insider_form4_cache"
 CACHE.mkdir(parents=True, exist_ok=True)
-UA = "Mahimn Patel quant research mahimn.patel.k@gmail.com"
+# The SEC refuses programs that don't say whose they are. Set SEC_CONTACT to your name and email address.
+UA = os.environ.get("SEC_CONTACT", "")
 
 # ---- universe scoping ----
 # Scoped DOWN to a tractable representative subset: the per-name Form-4 volume
@@ -100,6 +101,8 @@ def _trip_cooldown(seconds: float) -> None:
             print(f"  [rate] 429 #{_n_429[0]}, cooling {seconds:.0f}s", flush=True)
 
 def _get(url: str, retries: int = 5) -> bytes:
+    if not UA:
+        raise SystemExit("Set SEC_CONTACT to your name and email address first. The SEC asks for it.")
     last_exc: Exception | None = None
     for attempt in range(retries):
         _throttle()

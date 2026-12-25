@@ -7,7 +7,8 @@ capital, and compares to SPY buy-and-hold.
 
 import sys
 import time
-sys.path.insert(0, "/Users/mahimnpatel/Documents/dev/randomThings")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 import yfinance as yf

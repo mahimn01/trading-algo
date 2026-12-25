@@ -13,23 +13,24 @@ decision bar; the trade is executed on the NEXT bar (close-to-close return
 with a 1-bar lag), so a signal computed from bar t earns return t+1->t+2.
 
 Run:
-  /Users/mahimnpatel/Documents/Dev/randomThings/.venv/bin/python \
-    scripts/crypto_xasset_vol.py
+  python scripts/crypto_xasset_vol.py
 """
 
 from __future__ import annotations
 
 import os
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 
 import sys
-sys.path.insert(0, "/Users/mahimnpatel/Documents/Dev/randomThings")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from trading_algo.quant_core.validation.report_card import build_report_card
 
-DATA = "/Users/mahimnpatel/Documents/Dev/randomThings/crypto_data_cache"
+DATA = ROOT / "crypto_data_cache"
 TS0, TS1 = "2020-10-01", "2026-03-01"
 
 # ---- realistic cost knobs (fractions, per side unless noted) ----

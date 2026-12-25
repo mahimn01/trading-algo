@@ -150,7 +150,7 @@ MomentumConfig(
 
 2. **Run the live trader:**
    ```bash
-   cd /Users/mahimnpatel/Documents/Dev/randomThings
+   cd trading-algo
    source .venv/bin/activate
    TRADING_LIVE_ENABLED=true python -m trading_algo.run_momentum_live
    ```

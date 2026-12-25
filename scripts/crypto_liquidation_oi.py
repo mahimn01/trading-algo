@@ -21,11 +21,13 @@ gates the joinable window. So the OI-driven signal is testable only on
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from trading_algo.quant_core.validation.report_card import build_report_card
 
-CACHE = "/Users/mahimnpatel/Documents/Dev/randomThings/crypto_data_cache"
+CACHE = Path(__file__).resolve().parents[1] / "crypto_data_cache"
 ASSETS = ["BTC", "ETH", "SOL"]
 TPL = "{cache}/{a}_USDT_USDT_{kind}_2020-10-01_2026-03-01.npz"
 

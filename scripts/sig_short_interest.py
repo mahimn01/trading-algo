@@ -120,7 +120,7 @@ from trading_algo.quant_core.validation.report_card import build_report_card  # 
 FINRA_URL = ("https://api.finra.org/data/group/otcMarket/name/"
              "consolidatedShortInterest")
 FINRA_HEADERS = {
-    "User-Agent": "research mahimn.patel.k@gmail.com",
+    "User-Agent": "trading-algo research",
     "Accept": "application/json",
     "Content-Type": "application/json",
 }

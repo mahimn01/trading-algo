@@ -40,12 +40,13 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import numpy as np
 
 from trading_algo.quant_core.validation.report_card import build_report_card
 
-CACHE = "/Users/mahimnpatel/Documents/Dev/randomThings/crypto_data_cache"
+CACHE = Path(__file__).resolve().parents[1] / "crypto_data_cache"
 ASSETS = ("BTC", "ETH", "SOL")
 PERIODS_PER_YEAR = 3 * 365  # 8h funding clock
 
