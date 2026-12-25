@@ -145,7 +145,7 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 
 ## Known issues
 
-- `wheel-live` assumes that every order it sends gets filled. If a sale is refused or never fills, it later buys back an option it never sold. If a buy-back never fills, it sells the next option on top of the old one. Compare your positions at Interactive Brokers after every trade.
+- `wheel-live` can't see whether an order was filled. So on the evening of every trading day it compares your account with what it thinks it holds. While the two differ it logs an error and sends nothing, so after a sale that was refused or never filled it stands still until you restart it. A restart makes it forget everything, and it needs 30 trading days of prices before its first order. It doesn't trade while you're already short an option on the same stock.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
 - The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
