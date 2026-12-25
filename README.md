@@ -43,9 +43,17 @@ The three that passed all sell options on the S&P 500. They earn a little most m
 
 ## How the strategies are doing
 
-Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together made only a small part of that.
+Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together came nowhere near that.
 
-I'm not giving the exact number yet, because this page has had two wrong ones. It said 151%, and then 71% for an hour. The backtester had three mistakes. It saw a little of the next day's prices. It got slippage backwards when it sold part of a position. And a position near its limit couldn't shrink or turn round when a strategy asked for it. All three are fixed, and the new result goes here once it has been checked a second time. Until then the [full report](backtest_results/10yr_validated_report.txt) still has the third mistake in it.
+I'm not giving the exact number yet, because this page has had two wrong ones. It said 151%, and then 71% for an hour. The backtester had four mistakes, and one strategy had a fifth.
+
+- It saw a little of the next day's prices.
+- It got slippage backwards when it sold part of a position.
+- A position near its limit couldn't shrink or turn round when a strategy asked for it.
+- It charged commission on too many shares, up to 40 times too many for Nvidia.
+- The Orchestrator strategy stopped trading for good after two weeks.
+
+All five are fixed, and the new result goes here once it has been checked a second time. Until then the [full report](backtest_results/10yr_validated_report.txt) still has the last three in it.
 
 The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result either, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
 
@@ -72,7 +80,7 @@ Neither group has a report from the check yet.
 The whole system is worthless if the backtests lie, so it got a lot of attention.
 
 - A signal on one bar is filled at the next bar's open, not at the price that produced it.
-- Trades pay $0.0035 a share in commission and 0.02% in slippage.
+- Trades pay $0.0035 a share in commission and 0.02% in slippage. In the ten-year test an order costs at least 35 cents, and shares are counted as they were before later splits.
 - The ten-year test also runs 14 stretches of half a year on their own, each from a fresh start, so one lucky stretch can't hide the rest.
 - The crypto backtester also charges funding at the hours the exchanges do, and closes a position that runs out of margin.
 
@@ -143,6 +151,7 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
 - The prices for the ten-year test miss almost every Wednesday afternoon. The download script asked for the wrong hours. It is fixed, but the prices haven't been downloaded again.
 - When two strategies want different sizes of the same stock at different times, only the last one counts. Their wishes aren't added up.
+- The other stock backtest scripts still charge commission on split-adjusted shares.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
 - ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
 - Crypto funding data has gaps, depending on the exchange it comes from.
