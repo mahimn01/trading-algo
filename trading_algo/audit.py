@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-DEFAULT_AUDIT_DIR = Path("data/audit")
+DEFAULT_AUDIT_DIR = Path(__file__).resolve().parents[1] / "data" / "audit"
 DEFAULT_RETENTION_YEARS = 7  # SEC 17a-4 minimum is 6; we use 7 as enterprise default
 
 

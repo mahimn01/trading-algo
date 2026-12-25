@@ -22,7 +22,7 @@ The trading loops also check every order against limits on its size, the positio
 
 ## Stopping everything
 
-`python -m trading_algo halt --reason "..."` writes the file `data/HALTED`. While it exists, nothing here can place or change an order. A strategy that is already running, in `run.py` too, isn't asked for new decisions until `python -m trading_algo resume --confirm-resume` clears the file. Then it carries on from where it was.
+`python -m trading_algo halt --reason "..."` writes the file `data/HALTED` in this project's folder, whichever folder you start the command from. While it exists, nothing here can place or change an order. A strategy that is already running, in `run.py` too, isn't asked for new decisions until `python -m trading_algo resume --confirm-resume` clears the file. Then it carries on from where it was.
 
 One gap is left. If the halt starts in the moment between a decision and its order, the order is refused, but the strategy has already written the trade down and won't send it again. Look for `Intent rejected` in the log, or `Error` in what `run.py` prints, and sort that trade out by hand.
 

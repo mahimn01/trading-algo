@@ -22,7 +22,8 @@ This module provides the cross-process crash-recovery layer:
   `IdempotentOrderPlacer` will also query IBKR's `reqOpenOrders` /
   `reqCompletedOrders` for our derived orderRef before re-transmitting.
 
-Storage: `data/idempotency.sqlite`; override with `TRADING_IDEMPOTENCY_PATH`.
+Storage: `data/idempotency.sqlite` in the project folder; override with
+`TRADING_IDEMPOTENCY_PATH`.
 WAL mode for concurrent-reader safety.
 
 IBKR's `orderRef` field:
@@ -45,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-DEFAULT_PATH = Path("data/idempotency.sqlite")
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "idempotency.sqlite"
 
 
 _SCHEMA = """

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from trading_algo.audit import (
+    audit_dir,
     iter_entries,
     log_command,
     purge_older_than,
@@ -23,6 +24,13 @@ def audit_root(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "audit"
     monkeypatch.setenv("TRADING_AUDIT_DIR", str(root))
     return root
+
+
+def test_the_folder_is_the_same_from_every_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the log is split over all the folders a command was started from."""
+    monkeypatch.delenv("TRADING_AUDIT_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert audit_dir() == Path(__file__).resolve().parents[1] / "data" / "audit"
 
 
 class TestWriteRead:

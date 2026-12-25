@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from trading_algo.idempotency import (
     IdempotencyStore,
     WriteRecord,
+    default_path,
     derive_order_ref,
 )
 
@@ -18,6 +20,13 @@ from trading_algo.idempotency import (
 @pytest.fixture
 def store(tmp_path) -> IdempotencyStore:
     return IdempotencyStore(tmp_path / "idem.sqlite")
+
+
+def test_the_file_is_the_same_from_every_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise a retry from another folder doesn't find the first try."""
+    monkeypatch.delenv("TRADING_IDEMPOTENCY_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert default_path() == Path(__file__).resolve().parents[1] / "data" / "idempotency.sqlite"
 
 
 class TestRecordAttempt:
