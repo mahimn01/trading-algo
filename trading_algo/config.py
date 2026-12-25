@@ -170,10 +170,10 @@ class TradingConfig:
     db_path: str | None = None
     poll_seconds: int = 5
     # Pre-transmit constitution gate. OPT-IN: default off everywhere, enabled
-    # only by TRADING_CONSTITUTION_REQUIRED=true. It is NOT auto-coupled to
-    # live_enabled because the verdict-writer (the constitution-check command /
-    # CLI gate) must be wired and paper-verified first — auto-enabling it with no
-    # writer would refuse every live transmit ("no fresh clearance").
+    # only by TRADING_CONSTITUTION_REQUIRED=true. The trading loops then check
+    # each order themselves (constitution_live.check_loop_order). A single order
+    # needs the constitution-check command first, so coupling this to
+    # live_enabled would refuse all others ("no fresh clearance").
     constitution_required: bool = False
     # A cleared verdict older than this is stale -> re-check. The verdict is
     # stamped at enrichment START (data age, honest) and live enrichment takes

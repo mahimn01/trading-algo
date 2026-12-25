@@ -122,7 +122,7 @@ There are two command lines, and they behave differently.
 Two more things apply to both:
 
 - `python -m trading_algo halt --reason "..."` stops new and changed orders until you resume, including those of a strategy that is already running.
-- With `TRADING_CONSTITUTION_REQUIRED=true`, an order is refused unless it has just passed `constitution-check`, a list of 16 written rules. Eleven of them can block an order and five only warn. One that blocks is that no more than half the account goes into a single theme, such as metals. This is off by default.
+- With `TRADING_CONSTITUTION_REQUIRED=true`, an order is refused unless it has just passed `constitution-check`, a list of 16 written rules. You run that check before a single order, and the trading loops run it themselves. Eleven of the rules can block an order and five only warn. One that blocks is that no more than half the account goes into a single theme, such as metals. This is off by default.
 
 They apply to `run.py` as well. [docs/SAFETY.md](docs/SAFETY.md) has everything that is checked before an order goes out.
 

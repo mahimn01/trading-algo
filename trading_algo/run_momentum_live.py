@@ -133,6 +133,7 @@ def main():
             ibkr_broker=broker,
             universe=universe,
             initial_capital=float(equity),
+            trading=cfg,
         )
 
         print("\n" + "="*70)

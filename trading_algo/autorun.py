@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 
 from trading_algo.broker.base import Broker
 from trading_algo.config import IBKRConfig, TradingConfig
+from trading_algo.constitution_live import check_loop_order
 from trading_algo.market_data import MarketDataClient, MarketDataConfig
 from trading_algo.orders import TradeIntent
 from trading_algo.oms import OrderManager
@@ -88,7 +89,8 @@ class AutoRunner:
                 snapshot_getter = getattr(self, "_ctx_snapshot_getter", None)
                 get_snapshot = snapshot_getter if callable(snapshot_getter) else self.broker.get_market_data_snapshot
                 self.risk.validate(intent, self.broker, get_snapshot)
-                res = oms.submit(intent.to_order_request())
+                res = oms.submit(check_loop_order(
+                    self.broker, intent.to_order_request(), self.config, written_exit=intent.written_exit))
                 accepted = (res.status != "DryRun")
                 reason = res.status if res.status == "DryRun" else f"order_id={res.order_id} status={res.status}"
                 oms.log_decision(strategy_name, intent, accepted=accepted, reason=reason)

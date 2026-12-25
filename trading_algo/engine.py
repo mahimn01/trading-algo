@@ -4,8 +4,9 @@ import logging
 import time
 from dataclasses import dataclass
 
-from trading_algo.broker.base import Broker
+from trading_algo.broker.base import Broker, OrderRequest
 from trading_algo.config import TradingConfig
+from trading_algo.constitution_live import check_loop_order
 from trading_algo.market_data import MarketDataClient
 from trading_algo.orders import TradeIntent
 from trading_algo.persistence import SqliteStore
@@ -128,9 +129,11 @@ class Engine:
                 log.warning("Blocked order (confirm token mismatch): %s", intent)
                 return False, "confirm_token_mismatch"
 
-        result = self.broker.place_order(intent.to_order_request())
+        order = check_loop_order(
+            self.broker, intent.to_order_request(), self.config, written_exit=intent.written_exit)
+        result = self.broker.place_order(order)
         log.info("Order result: orderId=%s status=%s", result.order_id, result.status)
-        self._persist_order(result.order_id, intent, result.status)
+        self._persist_order(result.order_id, order, result.status)
         self._persist_order_status_event(result.order_id)
         return True, result.order_id
 
@@ -139,14 +142,14 @@ class Engine:
             return
         self._store.log_decision(self._run_id, strategy=strategy, intent=intent, accepted=accepted, reason=reason)
 
-    def _persist_order(self, order_id: str, intent: TradeIntent, status: str) -> None:
+    def _persist_order(self, order_id: str, request: OrderRequest, status: str) -> None:
         if self._store is None or self._run_id is None:
             return
         self._store.log_order(
             self._run_id,
             broker=self.config.broker,
             order_id=order_id,
-            request=intent.to_order_request(),
+            request=request,
             status=status,
         )
 

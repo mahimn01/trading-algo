@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from trading_algo.broker.base import Broker
 from trading_algo.config import TradingConfig
+from trading_algo.constitution_live import check_loop_order
 from trading_algo.market_data import MarketDataClient, MarketDataConfig
 from trading_algo.oms import OrderManager
 from trading_algo.risk import RiskManager
@@ -147,17 +148,19 @@ class LLMTrader:
                 tif=d.request.tif,
             )
             self.risk.validate(intent, self.broker, self.broker.get_market_data_snapshot)
-            res = oms.submit(d.request)
+            res = oms.submit(check_loop_order(self.broker, d.request, self.trading))
             oms.log_action("llm.place", payload=_decision_to_json(d), accepted=(res.status != "DryRun"), reason=res.status)
         except Exception as exc:
             oms.log_action("llm.place", payload=_decision_to_json(d), accepted=False, reason=str(exc))
+            log.warning("LLM order rejected: %s", exc)
 
     def _exec_modify(self, d: ModifyDecision, oms: OrderManager) -> None:
         try:
-            res = oms.modify(d.order_id, d.request)
+            res = oms.modify(d.order_id, check_loop_order(self.broker, d.request, self.trading))
             oms.log_action("llm.modify", payload=_decision_to_json(d), accepted=(res.status != "DryRun"), reason=res.status)
         except Exception as exc:
             oms.log_action("llm.modify", payload=_decision_to_json(d), accepted=False, reason=str(exc))
+            log.warning("LLM order change rejected: %s", exc)
 
     def _exec_cancel(self, d: CancelDecision, oms: OrderManager) -> None:
         try:

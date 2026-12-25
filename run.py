@@ -59,6 +59,7 @@ from trading_algo.broker.ibkr import IBKRBroker
 from trading_algo.broker.base import OrderRequest
 from trading_algo.cli import _assert_ibkr_order_authorized, _load_dotenv_if_present, _make_broker
 from trading_algo.config import IBKRConfig, TradingConfig
+from trading_algo.constitution_live import check_loop_order
 from trading_algo.halt import is_halted
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orchestrator import (
@@ -157,6 +158,13 @@ def get_sector_etfs_for_symbols(symbols: List[str]) -> List[str]:
     return list(etfs)
 
 
+def _written_exit(signal: OrchestratorSignal) -> Optional[str]:
+    """The exit the orchestrator watches for once it is in, as the written rules want one."""
+    if signal.stop_loss is None or signal.take_profit is None:
+        return None
+    return f"stop ${signal.stop_loss:.2f}, target ${signal.take_profit:.2f}"
+
+
 class OrchestratorAutoTrader:
     """Automatic stock selection + Orchestrator trading."""
 
@@ -170,8 +178,10 @@ class OrchestratorAutoTrader:
         rescan_interval: Optional[int] = None,
         use_dashboard: bool = False,
         orchestrator_config=None,
+        cfg: TradingConfig = TradingConfig(),
     ):
         self.broker = broker
+        self.cfg = cfg
         self.initial_symbols = [s.upper() for s in symbols] if symbols else None
         self.top_n = top_n
         self.dry_run = dry_run
@@ -510,7 +520,8 @@ class OrchestratorAutoTrader:
                 tif="DAY",
             )
 
-            result = self.broker.place_order(order)
+            result = self.broker.place_order(
+                check_loop_order(self.broker, order, self.cfg, written_exit=_written_exit(signal)))
             self.trades_executed += 1
             print(f"    Order ID: {result.order_id}")
 
@@ -544,7 +555,8 @@ class OrchestratorAutoTrader:
                 tif="DAY",
             )
 
-            result = self.broker.place_order(order)
+            result = self.broker.place_order(
+                check_loop_order(self.broker, order, self.cfg, written_exit=_written_exit(signal)))
             self.trades_executed += 1
             print(f"    Order ID: {result.order_id}")
 
@@ -572,7 +584,7 @@ class OrchestratorAutoTrader:
                         order_type="MKT",
                         tif="DAY",
                     )
-                    result = self.broker.place_order(order)
+                    result = self.broker.place_order(check_loop_order(self.broker, order, self.cfg))
                     self.trades_executed += 1
                     print(f"    Closed {int(pos.quantity)} shares, Order ID: {result.order_id}")
                     break
@@ -601,7 +613,7 @@ class OrchestratorAutoTrader:
                         order_type="MKT",
                         tif="DAY",
                     )
-                    result = self.broker.place_order(order)
+                    result = self.broker.place_order(check_loop_order(self.broker, order, self.cfg))
                     self.trades_executed += 1
                     print(f"    Covered {int(abs(pos.quantity))} shares, Order ID: {result.order_id}")
                     break
@@ -843,6 +855,7 @@ Without --dry-run it places orders on the paper account. That needs TRADING_LIVE
         rescan_interval=args.rescan,
         use_dashboard=args.dashboard,
         orchestrator_config=orch_config,
+        cfg=cfg,
     )
 
     # Track shutdown state for graceful exit
@@ -1326,7 +1339,8 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
                                         inst = InstrumentSpec(kind="STK", symbol=sig.symbol, exchange="SMART", currency="USD")
                                         side = "BUY" if sig.direction > 0 else "SELL"
                                         order = OrderRequest(instrument=inst, side=side, quantity=quantity, order_type="MKT", tif="DAY")
-                                        result = broker.place_order(order)
+                                        # No exit to state, because this mode never sends a closing order
+                                        result = broker.place_order(check_loop_order(broker, order, cfg))
                                         trades_executed += 1
                                         print(f"    Executed: {quantity} shares, Order ID: {result.order_id}")
                             except Exception as e:

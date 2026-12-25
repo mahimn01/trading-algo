@@ -31,6 +31,10 @@ class TradeIntent:
     """Mandatory idempotency key. Defaults to a fresh UUID4. Pass an
     explicit value to make a retry deterministic (e.g. derive_order_ref
     from idempotency.py for content-addressed orders)."""
+    written_exit: str | None = None
+    """How the strategy will get out again, for example "20% trail". With
+    TRADING_CONSTITUTION_REQUIRED=true an order that opens a position is
+    refused without one."""
 
     def to_order_request(self) -> OrderRequest:
         if not self.client_order_id or not self.client_order_id.strip():

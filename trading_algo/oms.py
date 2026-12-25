@@ -106,8 +106,9 @@ class OrderManager:
             return OMSResult(order_id="dry-run", status="DryRun")
         # Constitution clearance is the last gate before a real transmit. It is
         # the cheap persisted-verdict backstop (no IBKR round-trip): the rich
-        # evaluation runs upstream (constitution-check CLI / cli gate) and writes
-        # a verdict keyed by order primitives. Fail-CLOSED when required.
+        # evaluation runs upstream (constitution-check CLI, or check_loop_order
+        # for the trading loops) and writes a verdict keyed by order primitives.
+        # Fail-CLOSED when required.
         self._require_constitution_clearance(req)
         res = self._broker.place_order(req)
         self._log_order(req, res)

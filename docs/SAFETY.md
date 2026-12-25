@@ -16,15 +16,26 @@ You can allow a live account with `--live`, `--allow-live` or `TRADING_ALLOW_LIV
 4. `--confirm-token` matches `TRADING_ORDER_TOKEN`. The trading loops (`run` and `wheel-live`) always want this. Single orders want it only if `TRADING_CONFIRM_TOKEN_REQUIRED=true`.
 5. If `TRADING_CONSTITUTION_REQUIRED=true`, the order has passed `constitution-check` in the last two minutes. Eleven of its 16 rules can block an order, and the other five only warn. This is off by default.
 
-Run that check with `python -m trading_algo.ibkr_tool constitution-check`. It remembers the account, so give `place-order` the same one with `--account`. Nothing runs the check for the trading loops. While the setting is on, they can't send any orders.
+For a single order, or one you give in `chat`, run that check first with `python -m trading_algo.ibkr_tool constitution-check`. It remembers the account, so the order has to name the same one (`--account` for `place-order`).
+
+The trading loops run the check themselves, on each order right before it goes out. If a blocking rule fails, or the data for one is missing, the order isn't sent and the reason is in the log. If your login has several accounts, set `IBKR_ACCOUNT` to the one you want to trade in. Otherwise the check can't tell which one an order is for, and refuses it.
+
+One of the blocking rules wants a written exit for every order that opens a position. Only `run.py` states one, and not with `--multi-strategy`. So with the setting on, the other loops can only close positions. A strategy of your own can state its exit in `TradeIntent.written_exit`.
 
 The trading loops also check every order against limits on its size, the position, leverage, margin and the day's loss (`trading_algo/risk.py`). Single orders from `place-order` skip these limits.
+
+A strategy isn't told when its order is refused. It has usually written the trade down already and won't send it again, so after a refused sale it believes the position is gone. Look for these lines and sort the trade out by hand:
+
+- `Intent rejected` in the log of `run`, `wheel-live` and `python -m trading_algo.autorun`
+- `LLM order rejected` or `LLM order change rejected` in the log of `llm-run`
+- `Failed to execute trade` in the log of `python -m trading_algo.run_momentum_live`
+- `Error` in what `run.py` prints
 
 ## Stopping everything
 
 `python -m trading_algo halt --reason "..."` writes the file `data/HALTED` in this project's folder, whichever folder you start the command from. While it exists, nothing here can place or change an order. A strategy that is already running, in `run.py` too, isn't asked for new decisions until `python -m trading_algo resume --confirm-resume` clears the file. Then it carries on from where it was.
 
-One gap is left. If the halt starts in the moment between a decision and its order, the order is refused, but the strategy has already written the trade down and won't send it again. Look for `Intent rejected` in the log, or `Error` in what `run.py` prints, and sort that trade out by hand.
+One gap is left. If the halt starts in the moment between a decision and its order, the order is refused, but the strategy has already written the trade down and won't send it again. Look for the lines listed above and sort that trade out by hand.
 
 A halt doesn't cancel orders that are already open, but you can still cancel them while it is on:
 

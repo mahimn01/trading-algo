@@ -119,9 +119,10 @@ class OnePass(Exception):
 
 @pytest.fixture(params=[*RUN_PY, "run_momentum_live"])
 def program(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Program:
+    monkeypatch.setattr(sys, "path", sys.path[:])  # importing run_momentum_live adds a folder
+
     def start_program(*argv: str) -> None:
         if request.param == "run_momentum_live":
-            monkeypatch.setattr(sys, "path", sys.path[:])  # the import below adds a folder
             from trading_algo import run_momentum_live
             monkeypatch.setattr("builtins.input", lambda prompt="": "1")
             run_momentum_live.main()
@@ -170,6 +171,22 @@ def test_paper_programs_get_the_settings_from_the_env_file(
     assert (broker.require_paper, broker.allow_live) == (True, False)
 
 
+@pytest.mark.parametrize(("program", "trader", "setting"), [
+    ("run.py", "run.OrchestratorAutoTrader", "cfg"),
+    ("run_momentum_live", "trading_algo.run_momentum_live.MomentumLiveTrader", "trading"),
+], indirect=["program"])
+def test_paper_traders_get_the_setting(
+    program: Program, trader: str, setting: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = MagicMock(side_effect=Started)
+    monkeypatch.setattr(IBKRBroker, "connect", lambda broker: None)
+    monkeypatch.setattr(IBKRBroker, "get_account_snapshot", MagicMock(return_value=MagicMock(values={})))
+    monkeypatch.setattr(trader, fake)
+    with suppress(Started):
+        program()
+    assert fake.call_args.kwargs[setting].constitution_required is True
+
+
 @pytest.mark.parametrize("program", RUN_PY, indirect=True)
 def test_run_py_takes_the_confirm_token(
     program: Program, connecting: list[IBKRBroker], monkeypatch: pytest.MonkeyPatch,
@@ -186,6 +203,8 @@ def test_run_py_takes_the_confirm_token(
 @pytest.fixture
 def place_order(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Stands in for the broker's method. It is market hours, and run.py wants to buy AAPL on every pass."""
+    monkeypatch.setenv("TRADING_CONSTITUTION_REQUIRED", "false")
+
     class DuringMarketHours(datetime):
         @classmethod
         def now(cls, tz: object = None) -> datetime:

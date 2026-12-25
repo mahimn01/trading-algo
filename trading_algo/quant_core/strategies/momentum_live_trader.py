@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+from trading_algo.config import TradingConfig
+from trading_algo.constitution_live import check_loop_order
 from trading_algo.halt import is_halted
 from trading_algo.quant_core.strategies.pure_momentum import (
     PureMomentumStrategy, MomentumConfig, MomentumSignal
@@ -73,6 +75,7 @@ class MomentumLiveTrader:
         ibkr_broker,
         universe: List[str],
         initial_capital: float = 100000.0,
+        trading: TradingConfig = TradingConfig(),
     ):
         """
         Initialize live trader.
@@ -82,11 +85,13 @@ class MomentumLiveTrader:
             ibkr_broker: Connected IBKRBroker instance
             universe: List of symbols to trade
             initial_capital: Starting capital
+            trading: The safety settings every command reads
         """
         self.config = config
         self.broker = ibkr_broker
         self.universe = universe
         self.initial_capital = initial_capital
+        self.trading = trading
 
         # Strategy
         self.strategy = PureMomentumStrategy(config)
@@ -270,7 +275,7 @@ class MomentumLiveTrader:
                     tif="DAY",
                 )
 
-                result = self.broker.place_order(order)
+                result = self.broker.place_order(check_loop_order(self.broker, order, self.trading))
 
                 if result.status in ["Submitted", "Filled", "PreSubmitted"]:
                     trades_executed += 1
