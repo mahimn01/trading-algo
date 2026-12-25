@@ -93,6 +93,7 @@ class AssetState:
     lows: Deque[float] = field(default_factory=lambda: deque(maxlen=500))
     volumes: Deque[float] = field(default_factory=lambda: deque(maxlen=500))
     timestamps: Deque[datetime] = field(default_factory=lambda: deque(maxlen=500))
+    bars_seen: int = 0  # keeps counting when the lists above are full
 
     # Derived metrics (updated on each bar)
     vwap: float = 0.0

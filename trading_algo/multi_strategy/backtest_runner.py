@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import heapq
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, date
 from itertools import groupby
@@ -37,6 +38,9 @@ class MultiStrategyBacktestConfig:
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     commission_per_share: float = 0.0035
+    min_commission: float = 0.0  # per order; Interactive Brokers takes at least $0.35
+    # Splits after which the prices were adjusted: first day at the new price, new shares per old one
+    splits: Dict[str, List[Tuple[date, int]]] = field(default_factory=dict)
     slippage_bps: float = 2.0
     risk_free_rate: float = 0.045  # Annual risk-free rate (current ~4.5%)
     signal_interval_bars: int = 0  # 0 = daily only; 12 = ~hourly on 5-min data
@@ -400,7 +404,7 @@ class MultiStrategyBacktestRunner:
 
         # Ensure we have enough cash for buys
         cost = delta_shares * exec_price
-        commission = abs(delta_shares) * self.config.commission_per_share
+        commission = self._commission(sig.symbol, delta_shares, exec_price, timestamp)
         if cost > 0 and cost + commission > self._cash:
             # Scale down to available cash
             max_cost = self._cash * 0.95 - commission
@@ -460,6 +464,18 @@ class MultiStrategyBacktestRunner:
             if sig.symbol not in self._position_peaks:
                 self._position_peaks[sig.symbol] = exec_price
 
+    def _commission(self, symbol: str, shares: float, price: float, timestamp: datetime) -> float:
+        """Commission of one order, on the shares that existed on that day.
+
+        In prices adjusted for later splits an order has more shares than it
+        would have had. The minimum never exceeds 1% of the order.
+        """
+        later_splits = math.prod(
+            ratio for day, ratio in self.config.splits.get(symbol, []) if timestamp.date() < day
+        )
+        commission = abs(shares) / later_splits * self.config.commission_per_share
+        return max(commission, min(self.config.min_commission, abs(shares) * price * 0.01))
+
     def _book_profit(self, symbol: str, shares: float, price: float) -> float:
         """Count a trade that closes shares, and return its profit before commission."""
         pnl = (price - self._position_prices.get(symbol, price)) * shares
@@ -486,7 +502,7 @@ class MultiStrategyBacktestRunner:
         slippage = price * (self.config.slippage_bps / 10000)
         exec_price = price - slippage if shares > 0 else price + slippage
 
-        commission = abs(shares) * self.config.commission_per_share
+        commission = self._commission(symbol, shares, exec_price, timestamp)
         proceeds = shares * exec_price - commission
         self._cash += proceeds
 

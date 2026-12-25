@@ -7,7 +7,7 @@ A position near its limit then could not follow its strategy: it stayed at
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -54,13 +54,13 @@ def signal(symbol: str, weight: float) -> StrategySignal:
                           target_weight=abs(weight), confidence=1.0)
 
 
-def make_runner(weights: list[float] | None = None, **config: float) -> MultiStrategyBacktestRunner:
+def make_runner(weights: list[float] | None = None, **config: object) -> MultiStrategyBacktestRunner:
     controller = MultiStrategyController(ControllerConfig(
         allocations={"Asks": StrategyAllocation(weight=1.0)}, enable_vol_management=False,
     ))
     controller.register(Asks(weights or []))
     return MultiStrategyBacktestRunner(controller, MultiStrategyBacktestConfig(
-        slippage_bps=0.0, commission_per_share=0.0, **config,
+        **{"slippage_bps": 0.0, "commission_per_share": 0.0, **config},
     ))
 
 
@@ -123,3 +123,17 @@ def test_every_sale_books_the_profit_on_its_own_shares() -> None:
     assert (results.total_trades, results.win_rate) == (2, 0.5)
     assert results.profit_factor == pytest.approx(4 / 3)
     assert results.expectancy_per_trade == pytest.approx(50)
+
+
+def test_commission_counts_the_shares_that_existed_then() -> None:
+    """2,000 shares at $10 were 200 at $100 until a 10-for-1 split on the last day."""
+    runner = make_runner([0.2] * 4, commission_per_share=0.01, splits={"AAA": [(date(2025, 1, 9), 10)]})
+    results = runner.run(daily_bars([10.0] * 4))
+    assert results.total_return * 100_000 == pytest.approx(-(200 * 0.01 + 2000 * 0.01), abs=0.01)
+
+
+def test_commission_has_a_minimum_of_at_most_one_percent() -> None:
+    runner = make_runner(commission_per_share=0.01, min_commission=0.35)
+    assert runner._commission("AAA", 100, 50.0, START) == pytest.approx(1.00)
+    assert runner._commission("AAA", -10, 50.0, START) == pytest.approx(0.35)
+    assert runner._commission("AAA", 0.2, 50.0, START) == pytest.approx(0.10)

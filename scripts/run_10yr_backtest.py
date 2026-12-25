@@ -75,6 +75,13 @@ TRADING_SYMBOLS = ["SPY", "QQQ", "AAPL", "NVDA", "MSFT", "SMCI", "IWM"]
 REFERENCE_SYMBOLS = ["HYG", "LQD", "TLT", "GLD"]
 ALL_SYMBOLS = TRADING_SYMBOLS + REFERENCE_SYMBOLS
 
+# The splits since 2016, for the commission: first day at the new price, new shares per old one
+SPLITS = {
+    "AAPL": [(date(2020, 8, 31), 4)],
+    "NVDA": [(date(2021, 7, 20), 4), (date(2024, 6, 10), 10)],
+    "SMCI": [(date(2024, 10, 1), 10)],
+}
+
 START_DATE = "2016-01-01"
 END_DATE = "2026-02-25"
 
@@ -452,6 +459,8 @@ def build_controller_and_runner(
         intraday_vol_threshold=0.15,  # only intraday signals when ann vol > 15%
         max_gross_exposure=1.5,    # match controller's 150% limit
         trailing_stop_pct=0.0,     # disabled (tested 10-15%, hurt all periods)
+        min_commission=0.35,
+        splits=SPLITS,
     )
     runner = MultiStrategyBacktestRunner(controller, bt_cfg)
     return controller, runner

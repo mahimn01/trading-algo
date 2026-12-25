@@ -34,6 +34,16 @@ date and short SHA.
   near its limit couldn't shrink or turn round. The 71.06% above still has
   this mistake and is far too high. Orders from `run.py` don't change,
   because it never tells the controller what it holds.
+- The Orchestrator strategy keeps trading after its 500th bar. It counted the
+  pause after a sale with a list that stops growing at 500 bars, so the pause
+  never ended and it never traded that stock again. In the ten-year backtest
+  it went silent on 15 January 2016. In `run.py` it could happen after about
+  a week without a restart.
+- The ten-year backtest charges commission on the shares that existed at the
+  time. Its prices are adjusted for later splits, so it counted 40 times too
+  many Nvidia shares in 2016. An order also costs at least 35 cents, as at
+  Interactive Brokers. The runner has two new settings for this, `splits`
+  and `min_commission`. The other backtest scripts don't use them yet.
 - The stock backtester counts every sale of a part of a position as a closed
   trade, with the profit on those shares. It used to count only positions
   that were sold completely, and the profit factor matched the wrong buys and

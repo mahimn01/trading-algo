@@ -11,7 +11,7 @@ And the backtest path:
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -68,6 +68,26 @@ class TestOrchestratorBackwardCompat:
         assert orch.min_reentry_bars == 12
         assert orch.atr_stop_mult == 2.5
         assert orch.atr_target_mult == 4.0
+
+    def test_cooldown_ends_after_the_price_list_is_full(self) -> None:
+        """The list keeps 500 bars. Counting with its length made the first exit after that block a stock for good."""
+        orch = create_orchestrator()
+        start = datetime(2025, 7, 1, 9, 30)
+
+        def feed(first: int, last: int) -> None:
+            for i in range(first, last):
+                orch.update_asset("AAPL", start + timedelta(minutes=5 * i), 100, 101, 99, 100, 1_000)
+
+        feed(0, 600)
+        orch.positions["AAPL"] = {
+            "direction": 1, "entry_price": 100.0, "stop_loss": 50.0, "take_profit": 100.5,
+            "best_price": 100.0, "atr": 2.0, "trailing_active": False,
+        }
+        assert orch.generate_signal("AAPL", datetime(2025, 7, 3, 11, 0)).action == "sell"
+        feed(600, 611)
+        assert "Cooldown active (11/12 bars)" in orch.generate_signal("AAPL", datetime(2025, 7, 3, 11, 55)).reason
+        feed(611, 612)
+        assert "Cooldown" not in orch.generate_signal("AAPL", datetime(2025, 7, 3, 12, 0)).reason
 
     def test_custom_config_overrides(self) -> None:
         cfg = OrchestratorConfig(

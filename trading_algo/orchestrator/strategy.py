@@ -153,6 +153,7 @@ class Orchestrator:
         state.lows.append(low)
         state.volumes.append(volume)
         state.timestamps.append(timestamp)
+        state.bars_seen += 1
 
         # Update day's metrics
         if len(state.prices) == 1 or timestamp.time() <= time(9, 35):
@@ -244,7 +245,7 @@ class Orchestrator:
                                     "Warming up")
 
         price = state.prices[-1]
-        current_bar = len(state.prices)
+        current_bar = state.bars_seen
 
         # Check existing position
         if symbol in self.positions:
@@ -595,7 +596,7 @@ class Orchestrator:
             if len(self._trade_returns) > 200:
                 self._trade_returns = self._trade_returns[-200:]
 
-            self.last_exit_bar_index[symbol] = len(state.prices)
+            self.last_exit_bar_index[symbol] = state.bars_seen
             del self.positions[symbol]
 
         return OrchestratorSignal(
