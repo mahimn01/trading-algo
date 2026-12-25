@@ -1978,9 +1978,7 @@ def cmd_combo(args: argparse.Namespace) -> int:
 
 
 def cmd_cancel(args: argparse.Namespace) -> int:
-    # Halt sentinel check — refuses writes while data/HALTED exists.
-    from trading_algo.halt import assert_not_halted
-    assert_not_halted()
+    # No halt check: cancelling only takes orders away.
     ib = _connect(args)
     trades = ib.reqOpenOrders()
     ib.sleep(0.5)
@@ -2001,9 +1999,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def cmd_cancel_all(args: argparse.Namespace) -> int:
-    # Halt sentinel check — refuses writes while data/HALTED exists.
-    from trading_algo.halt import assert_not_halted
-    assert_not_halted()
+    # No halt check: cancelling only takes orders away.
     if not args.yes:
         raise SystemExit("Refusing to global-cancel without --yes")
     # Panic-level gate: global cancel kills every working order across every

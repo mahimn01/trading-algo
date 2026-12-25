@@ -364,9 +364,7 @@ def _cmd_order_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_cancel_order(args: argparse.Namespace) -> int:
-    # Halt sentinel check — refuses writes while data/HALTED exists.
-    from trading_algo.halt import assert_not_halted
-    assert_not_halted()
+    # No halt check: cancelling only takes orders away.
     cfg = _apply_cli_overrides(TradingConfig.from_env(), args)
     broker = _make_broker(args.broker, cfg)
     store = SqliteStore(cfg.db_path) if cfg.db_path else None
@@ -1474,9 +1472,10 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
 
 
 def _cmd_halt(args: argparse.Namespace) -> int:
-    """Write the HALTED sentinel. Every subsequent write command refuses
-    until the sentinel is removed. Safe to call while already halted (the
-    new reason / expires-in overwrite the existing sentinel).
+    """Write the HALTED sentinel. Every command that places or changes an
+    order refuses until the sentinel is removed. Cancelling still works.
+    Safe to call while already halted (the new reason / expires-in
+    overwrite the existing sentinel).
     """
     from trading_algo.halt import parse_duration, write_halt
 
@@ -1880,7 +1879,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- kill switch (halt / resume) ---
     halt_p = sub.add_parser(
         "halt",
-        help="Write the HALTED sentinel — refuses all write commands until cleared",
+        help="Write the HALTED sentinel — refuses new and changed orders until cleared, cancelling still works",
     )
     halt_p.add_argument("--reason", required=True,
                         help="Short description of why trading is halted (stored in sentinel)")

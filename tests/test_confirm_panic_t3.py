@@ -44,13 +44,13 @@ class TestCancelAllGates:
         fake_ib.reqGlobalCancel.assert_called_once()
         fake_ib.disconnect.assert_called_once()
 
-    def test_halt_still_blocks(self, monkeypatch, tmp_path) -> None:
-        monkeypatch.setenv("TRADING_HALT_PATH", str(tmp_path / "HALTED"))
-        from trading_algo.halt import write_halt, HaltActive
+    def test_halt_does_not_waive_the_flags(self) -> None:
+        from trading_algo.halt import write_halt
         write_halt(reason="maintenance", by="ops")
 
-        with pytest.raises(HaltActive):
-            ibkr_tool.cmd_cancel_all(_args(yes=True, confirm_panic=True))
+        with pytest.raises(SystemExit) as exc:
+            ibkr_tool.cmd_cancel_all(_args(yes=True, confirm_panic=False))
+        assert "--confirm-panic" in str(exc.value)
 
 
 class TestParserRegisters:

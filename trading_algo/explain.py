@@ -270,7 +270,8 @@ _EXPLANATIONS: dict[str, dict[str, Any]] = {
     "halt": {
         "action": "write data/HALTED sentinel",
         "side_effects": [
-            "every subsequent write command refuses with exit 11 (HALTED)",
+            "every command that places or changes an order refuses with exit 11 (HALTED)",
+            "open orders stay open, and cancelling them still works",
         ],
         "preconditions": ["none"],
         "reversibility": "`resume --confirm-resume` clears it",

@@ -1,7 +1,8 @@
-"""Tests that confirm every IBKR write command checks the halt sentinel.
+"""Tests that confirm every command that places or changes an order checks the
+halt sentinel, and that every cancel command still works while halted.
 
-We use `inspect.getsource` so the test stays green even when the handler
-implementations change — all we care about is: the call to
+For the first part we use `inspect.getsource` so the test stays green even
+when the handler implementations change — all we care about is: the call to
 `assert_not_halted` is present.
 """
 
@@ -18,7 +19,6 @@ import pytest
 WRITE_HANDLERS_CLI = [
     "_cmd_place_order",
     "_cmd_place_bracket",
-    "_cmd_cancel_order",
     "_cmd_modify_order",
     "_cmd_run",
 ]
@@ -26,8 +26,6 @@ WRITE_HANDLERS_CLI = [
 WRITE_HANDLERS_IBKR_TOOL = [
     "cmd_place",
     "cmd_combo",
-    "cmd_cancel",
-    "cmd_cancel_all",
 ]
 
 
@@ -77,6 +75,49 @@ class TestIBKRToolWriteHandlers:
         with pytest.raises(HaltActive):
             args.func(args)
         ib.placeOrder.assert_not_called()
+
+
+class TestCancelWorksWhileHalted:
+    """A halt leaves open orders open, so you have to be able to cancel them."""
+
+    @pytest.fixture(autouse=True)
+    def halted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from trading_algo.halt import write_halt
+
+        monkeypatch.chdir(tmp_path)  # main() reads the .env of the current folder
+        monkeypatch.setenv("TRADING_AUDIT_DIR", str(tmp_path / "audit"))
+        monkeypatch.delenv("TRADING_DB_PATH", raising=False)
+        write_halt(reason="test", by="pytest")
+
+    def test_cancel_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from trading_algo import cli
+        from trading_algo.broker.ibkr import IBKRBroker
+        from trading_algo.config import IBKRConfig
+
+        broker = IBKRBroker(config=IBKRConfig())
+        ib = broker._ib = MagicMock()
+        trade = broker._trades["5"] = MagicMock()
+        trade.orderStatus.status = "Cancelled"
+        monkeypatch.setattr(broker, "connect", lambda: None)
+        monkeypatch.setattr(cli, "_make_broker", lambda kind, cfg: broker)
+        monkeypatch.setattr(cli, "configure_logging", lambda **kwargs: None)
+
+        assert cli.main(["cancel-order", "--broker", "ibkr", "--order-id", "5"]) == 0
+        ib.cancelOrder.assert_called_once_with(trade.order)
+
+    @pytest.mark.parametrize(("argv", "sent"), [
+        (["cancel", "--order-id", "5"], "cancelOrder"),
+        (["cancel-all", "--yes", "--confirm-panic"], "reqGlobalCancel"),
+    ], ids=["cancel", "cancel-all"])
+    def test_ibkr_tool(self, argv: list[str], sent: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        from trading_algo import ibkr_tool
+
+        ib = MagicMock()
+        ib.reqOpenOrders.return_value = [MagicMock(**{"order.orderId": 5})]
+        monkeypatch.setattr(ibkr_tool, "_connect", lambda args: ib)
+
+        assert ibkr_tool.main(argv) == 0
+        getattr(ib, sent).assert_called_once()
 
 
 class TestReadHandlersUnchanged:

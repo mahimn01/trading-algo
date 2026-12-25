@@ -1,16 +1,17 @@
-"""Trading halt sentinel — emergency kill switch for write commands.
+"""Trading halt sentinel — emergency kill switch for new and changed orders.
 
 When an operator or an automated circuit breaker detects something wrong
 (a runaway strategy, suspicious loss, infrastructure incident), they run
 `trading-algo halt --reason "..."`. This writes a sentinel file at
-`data/HALTED` with reason + timestamp + optional expiry. Every write
-command checks for the sentinel at entry and refuses with exit code
-HALTED (11) until cleared.
+`data/HALTED` with reason + timestamp + optional expiry. Every command
+that places or changes an order checks for the sentinel at entry and
+refuses with exit code HALTED (11) until cleared.
 
 Key properties:
 - Sentinel survives process restarts (on-disk, not in memory).
 - Independent of the IBKR broker — halting does NOT cancel open orders;
-  use `cancel-all --confirm-panic` to flatten the book explicitly.
+  use `ibkr_tool cancel-all --yes --confirm-panic` to cancel them all.
+  Every cancel command works during a halt.
 - Optional auto-expiry (`halt --expires-in 1h`). Expired sentinels are
   treated as cleared and the first check after expiry removes the file.
 - Resume requires a distinct confirmation token (`--confirm-resume`) —

@@ -26,7 +26,12 @@ The trading loops also check every order against limits on its size, the positio
 
 One gap is left. If the halt starts in the moment between a decision and its order, the order is refused, but the strategy has already written the trade down and won't send it again. Look for `Intent rejected` in the log, or `Error` in what `run.py` prints, and sort that trade out by hand.
 
-A halt doesn't cancel orders that are already open. Both command lines refuse to cancel while the halt is on, so cancel those first, or do it in Interactive Brokers' own app.
+A halt doesn't cancel orders that are already open, but you can still cancel them while it is on:
+
+- `python -m trading_algo cancel-order --broker ibkr --order-id 5` or `python -m trading_algo.ibkr_tool cancel --order-id 5` cancels one order.
+- `python -m trading_algo.ibkr_tool cancel-all --yes --confirm-panic` asks Interactive Brokers to cancel every open order.
+
+`ibkr_tool` connects to the live account unless you give it another `--port` (see below). If a command can't find your order, cancel it in Interactive Brokers' own app.
 
 ## Programs with different rules
 

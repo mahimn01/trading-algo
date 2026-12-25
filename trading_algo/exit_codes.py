@@ -60,8 +60,8 @@ Reserved for future multi-agent coordination primitives."""
 
 HALTED = 11
 """Trading is administratively halted via the `halt` command. Resume
-with `trading-algo resume --confirm-resume`. All write commands refuse
-while halted."""
+with `trading-algo resume --confirm-resume`. Commands that place or change
+an order refuse while halted."""
 
 OUT_OF_WINDOW = 12
 """Order attempted outside the configured live-trade window. Reserved
