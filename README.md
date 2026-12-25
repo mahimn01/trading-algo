@@ -43,17 +43,19 @@ The three that passed all sell options on the S&P 500. They earn a little most m
 
 ## How the strategies are doing
 
-Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together came nowhere near that.
+Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together came nowhere near that. They beat it in two of the ten full years, 2018 and 2022, when SPY itself lost money.
 
-I'm not giving the exact number yet, because this page has had two wrong ones. It said 151%, and then 71% for an hour. The backtester had four mistakes, and one strategy had a fifth.
+I'm not giving the exact number, because this page has had two wrong ones. It said 151%, and then 71% for an hour. So far I've found six mistakes. These five are fixed:
 
-- It saw a little of the next day's prices.
+- The backtester saw a little of the next day's prices.
 - It got slippage backwards when it sold part of a position.
 - A position near its limit couldn't shrink or turn round when a strategy asked for it.
 - It charged commission on too many shares, up to 40 times too many for Nvidia.
 - The Orchestrator strategy stopped trading for good after two weeks.
 
-All five are fixed, and the new result goes here once it has been checked a second time. Until then the [full report](backtest_results/10yr_validated_report.txt) still has the last three in it.
+The sixth isn't fixed yet. The test runs at the wrong pace for all five strategies. Four were written for one price a day and get one every five minutes, so the 200-day average in the momentum strategy covers less than three days. The fifth, the Orchestrator, is a day trader that sells everything at 15:55. The test never asks it at that time, so it keeps its stocks overnight. The [full report](backtest_results/10yr_validated_report.txt) still has this mistake in it.
+
+The result also hangs on small things. It comes out more than ten points lower with slippage of 0.03% instead of 0.02%, or when the trading day starts at 09:35 instead of 09:30.
 
 The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result either, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
 
@@ -150,7 +152,8 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
 - The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
 - The prices for the ten-year test miss almost every Wednesday afternoon. The download script asked for the wrong hours. It is fixed, but the prices haven't been downloaded again.
-- When two strategies want different sizes of the same stock at different times, only the last one counts. Their wishes aren't added up.
+- Pairs, momentum, cross-asset, flow pressure and reversal were written for one price a day. The ten-year test and `run.py --multi-strategy` give them one every five minutes, so what they count as a day is five minutes long. The ten-year test also asks its strategies mostly at 09:30 and never after 15:20, so the Orchestrator can't sell at 15:55 as it does in `run.py`.
+- When two strategies want different sizes of the same stock at different times, only the last one counts. Their wishes aren't added up. When the Orchestrator sells a stock, it sells the other strategies' shares too.
 - The other stock backtest scripts still charge commission on split-adjusted shares.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
 - ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
