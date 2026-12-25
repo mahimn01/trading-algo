@@ -1061,6 +1061,10 @@ def generate_text_report(
     lines.append(f"  Reference Symbols: {', '.join(REFERENCE_SYMBOLS)}")
     lines.append(f"  Initial Capital: ${INITIAL_CAPITAL:,.0f}")
     lines.append(f"  Risk-Free Rate: {RISK_FREE_RATE*100:.1f}%")
+    lines.append("")
+    lines.append("  KNOWN MISTAKE: This test runs at the wrong pace, so don't rely on the result. PairsTrading,")
+    lines.append("  PureMomentum, CrossAssetDivergence and FlowPressure were written for one price a day and get one")
+    lines.append("  every five minutes. The Orchestrator sells everything at 15:55, but is never asked after 15:20.")
 
     # ── Section 1: Executive Summary ──────────────────────────────────
     heading(1, "EXECUTIVE SUMMARY")

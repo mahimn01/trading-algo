@@ -38,9 +38,9 @@ date and short SHA.
   ratio fell from 0.48 to 0.18 and 0.13.
 - A target weight is the size a position should end up with. The controller
   and the stock backtester added it to what was already held, so a position
-  near its limit couldn't shrink or turn round. The 71.06% above still has
-  this mistake and is far too high. Orders from `run.py` don't change,
-  because it never tells the controller what it holds.
+  near its limit couldn't shrink or turn round. The 71.06% above had this
+  mistake and is far too high. Orders from `run.py` don't change, because it
+  never tells the controller what it holds.
 - The Orchestrator strategy keeps trading after its 500th bar. It counted the
   pause after a sale with a list that stops growing at 500 bars, so the pause
   never ended and it never traded that stock again. In the ten-year backtest
@@ -51,6 +51,13 @@ date and short SHA.
   many Nvidia shares in 2016. An order also costs at least 35 cents, as at
   Interactive Brokers. The runner has two new settings for this, `splits`
   and `min_commission`. The other backtest scripts don't use them yet.
+- Ran the ten-year backtest again with these five mistakes fixed. The return
+  is -10.78%, the Sharpe ratio is -0.66, and SPY gained 237.11%. The files
+  `backtest_results/10yr_*` are from this run. A sixth mistake is still in
+  it, because the test runs at the wrong pace. Pairs, momentum, cross-asset
+  and flow pressure were written for one price a day and get one every five
+  minutes. The Orchestrator sells everything at 15:55, but the test never
+  asks it after 15:20.
 - The stock backtester counts every sale of a part of a position as a closed
   trade, with the profit on those shares. It used to count only positions
   that were sold completely, and the profit factor matched the wrong buys and
@@ -71,8 +78,9 @@ date and short SHA.
 - The deflated Sharpe ratio is worked out from the daily Sharpe ratio. The
   ten-year script, `run_validated_backtest.py`, `WalkForwardValidator` and
   `BacktestValidator` gave it the yearly one, which made almost every result
-  look certain. For the ten-year test it is 0.184 and would have to be above
-  0.95. The reports in `validation_reports/` always had this right.
+  look certain. For the ten-year test it was 0.184 then and is close to zero
+  now. It would have to be above 0.95. The reports in
+  `validation_reports/` always had this right.
 - The ten-year report says "NO EDGE" when the Sharpe ratio it compares with
   isn't above zero. It used to say "ACCEPTABLE" and "ROBUST".
 - The tests run on GitHub on every push, with Python 3.11 and 3.13.
