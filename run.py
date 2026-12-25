@@ -44,6 +44,7 @@ import sys
 import time
 import threading
 import warnings
+from dataclasses import replace
 from datetime import datetime, timedelta, time as dt_time
 from typing import Dict, List, Optional, Set
 
@@ -56,7 +57,8 @@ warnings.filterwarnings(
 
 from trading_algo.broker.ibkr import IBKRBroker
 from trading_algo.broker.base import OrderRequest
-from trading_algo.config import IBKRConfig
+from trading_algo.cli import _assert_ibkr_order_authorized, _load_dotenv_if_present, _make_broker
+from trading_algo.config import IBKRConfig, TradingConfig
 from trading_algo.halt import is_halted
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orchestrator import (
@@ -711,13 +713,18 @@ Examples:
   python run.py --aggressive --dry-run         # Aggressive sizing (25-50%% annual target)
   python run.py --aggressive --leverage 1.5    # Aggressive + 1.5x leverage
   python run.py --multi-strategy --dry-run     # Multi-strategy mode (Orchestrator+ORB+Pairs+Momentum)
+
+Without --dry-run it places orders on the paper account. That needs TRADING_LIVE_ENABLED=true.
         """
     )
     parser.add_argument("--symbols", nargs="*", help="Specific symbols to trade (skips scanning)")
     parser.add_argument("--top", type=int, default=5, help="Number of top movers to trade (default: 5)")
     parser.add_argument("--duration", type=int, help="Duration in seconds")
     parser.add_argument("--interval", type=int, default=30, help="Update interval in seconds (default: 30)")
-    parser.add_argument("--dry-run", action="store_true", help="Dry run mode (no real orders)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Dry run mode (no real orders). TRADING_DRY_RUN=true does the same")
+    parser.add_argument("--confirm-token", default=None,
+                        help="Must match TRADING_ORDER_TOKEN if TRADING_CONFIRM_TOKEN_REQUIRED=true")
     parser.add_argument("--max-position", type=float, default=10000, help="Max position size in dollars (default: 10000)")
     parser.add_argument("--rescan", type=int, help="Rescan for new movers every N minutes")
     parser.add_argument("--port", type=int, default=7497, help="IBKR port (default: 7497)")
@@ -751,9 +758,18 @@ Examples:
         _run_backtest(args)
         return
 
+    # The same settings as every other command, but only ever on a paper account
+    _load_dotenv_if_present()
+    cfg = TradingConfig.from_env()
+    if cfg.dry_run and not args.dry_run:
+        print("TRADING_DRY_RUN=true, so this is a dry run")
+        args.dry_run = True
+    cfg = replace(cfg, dry_run=args.dry_run, require_paper=True, allow_live=False)
+    _assert_ibkr_order_authorized(cfg, args.confirm_token)
+
     # Check if multi-strategy mode
     if getattr(args, 'multi_strategy', False):
-        _run_multi_strategy(args)
+        _run_multi_strategy(args, cfg)
         return
 
     print("=" * 70)
@@ -784,7 +800,7 @@ Examples:
 
     # Connect
     config = IBKRConfig(host="127.0.0.1", port=args.port, client_id=50)
-    broker = IBKRBroker(config=config, require_paper=True)
+    broker = _make_broker("ibkr", replace(cfg, ibkr=config))
 
     print(f"\nConnecting to IBKR...")
     try:
@@ -1094,7 +1110,7 @@ def _run_with_dashboard(trader: OrchestratorAutoTrader, broker: IBKRBroker, args
             print("  Trading thread did not stop in time")
 
 
-def _run_multi_strategy(args):
+def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
     """Run multi-strategy mode with all strategies under one controller."""
     from trading_algo.multi_strategy.controller import (
         MultiStrategyController,
@@ -1128,7 +1144,7 @@ def _run_multi_strategy(args):
 
     # Connect to IBKR
     config = IBKRConfig(host="127.0.0.1", port=args.port, client_id=52)
-    broker = IBKRBroker(config=config, require_paper=True)
+    broker = _make_broker("ibkr", replace(cfg, ibkr=config))
 
     print("Connecting to IBKR...")
     try:

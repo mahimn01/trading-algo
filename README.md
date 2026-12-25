@@ -109,7 +109,7 @@ These need Interactive Brokers' TWS or IB Gateway running:
 | `python run.py --dry-run` | Watches the market and prints the trades it would make (TWS, port 7497) |
 | `python scripts/validate_edge.py --symbols NQ ES` | Tests opening range, gap and VWAP patterns on futures |
 
-Without `--dry-run`, `run.py` places orders on the paper account. It refuses to trade on a live one.
+Without `--dry-run`, and with `TRADING_LIVE_ENABLED=true`, `run.py` places orders on the paper account. It refuses to trade on a live one.
 
 ## Trading with real money
 
@@ -124,7 +124,7 @@ Two more things apply to both:
 - `python -m trading_algo halt --reason "..."` stops new and changed orders until you resume, including those of a strategy that is already running.
 - With `TRADING_CONSTITUTION_REQUIRED=true`, an order is refused unless it has just passed `constitution-check`, a list of 16 written rules. Eleven of them can block an order and five only warn. One that blocks is that no more than half the account goes into a single theme, such as metals. This is off by default.
 
-`run.py` pauses during a halt too, but it doesn't look at the written rules. [docs/SAFETY.md](docs/SAFETY.md) has everything that is checked before an order goes out.
+They apply to `run.py` as well. [docs/SAFETY.md](docs/SAFETY.md) has everything that is checked before an order goes out.
 
 I keep IB Gateway running with IBC, which restarts it at 23:55 every night so that it survives Interactive Brokers' nightly disconnect.
 

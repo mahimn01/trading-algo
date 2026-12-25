@@ -13,10 +13,11 @@ import asyncio
 asyncio.set_event_loop(asyncio.new_event_loop())
 
 import logging
+from dataclasses import replace
 from datetime import datetime
 
-from trading_algo.broker.ibkr import IBKRBroker
-from trading_algo.config import IBKRConfig
+from trading_algo.cli import _assert_ibkr_order_authorized, _load_dotenv_if_present, _make_broker
+from trading_algo.config import IBKRConfig, TradingConfig
 from trading_algo.quant_core.strategies.momentum_live_trader import (
     MomentumLiveTrader
 )
@@ -31,6 +32,13 @@ logger = logging.getLogger(__name__)
 
 def main():
     """Run live momentum trading."""
+    # The same settings as every other command, but only ever on a paper account
+    _load_dotenv_if_present()
+    cfg = TradingConfig.from_env()
+    if cfg.dry_run:
+        raise SystemExit("Refusing to start with TRADING_DRY_RUN=true. This program has no dry run, it places orders.")
+    token = input("Order token: ").strip() if cfg.confirm_token_required else None
+    _assert_ibkr_order_authorized(cfg, token)
 
     print("="*70)
     print(" "*20 + "PURE MOMENTUM LIVE TRADER")
@@ -108,7 +116,7 @@ def main():
         client_id=20,
     )
 
-    broker = IBKRBroker(config=ibkr_config, require_paper=True)
+    broker = _make_broker("ibkr", replace(cfg, require_paper=True, allow_live=False, ibkr=ibkr_config))
 
     try:
         broker.connect()

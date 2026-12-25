@@ -36,7 +36,7 @@ A halt doesn't cancel orders that are already open, but you can still cancel the
 ## Programs with different rules
 
 - `python -m trading_algo.ibkr_tool` connects to port 4001 by default, which is the live account. It asks for `--yes` on every order instead of the settings above. The halt and the constitution check do apply to it.
-- `run.py` and `python -m trading_algo.run_momentum_live` only trade on paper accounts. They don't look at `TRADING_LIVE_ENABLED` or `TRADING_CONSTITUTION_REQUIRED`. If you want no orders at all, use `run.py --dry-run`. The other one has no such option.
+- `run.py` and `python -m trading_algo.run_momentum_live` only trade on paper accounts, whatever the settings say. Apart from that they read the same settings, so they need `TRADING_LIVE_ENABLED=true` and follow `TRADING_CONSTITUTION_REQUIRED`. They want the token only if `TRADING_CONFIRM_TOKEN_REQUIRED=true`, and they skip the limits in `trading_algo/risk.py`. `run.py` sends nothing with `--dry-run` or `TRADING_DRY_RUN=true`. The other one has no dry run, so it doesn't start with `TRADING_DRY_RUN=true`.
 
 ## How to work with it
 

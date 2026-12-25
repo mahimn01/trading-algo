@@ -113,7 +113,7 @@ def test_run_py_multi_strategy_waits_out_a_halt(monkeypatch: pytest.MonkeyPatch)
 
     ask = MagicMock(return_value=[])
     monkeypatch.setattr(MultiStrategyController, "generate_signals", ask)
-    monkeypatch.setattr(run, "IBKRBroker", MagicMock())
+    monkeypatch.setattr(run, "_make_broker", MagicMock())
     monkeypatch.setattr(run, "datetime", DuringMarketHours)
     monkeypatch.setattr(run.time, "sleep", sleep)
     monkeypatch.setattr(run.signal, "signal", MagicMock())
@@ -121,12 +121,12 @@ def test_run_py_multi_strategy_waits_out_a_halt(monkeypatch: pytest.MonkeyPatch)
 
     write_halt(reason="test", by="pytest")
     with pytest.raises(StopLoop):
-        run._run_multi_strategy(args)
+        run._run_multi_strategy(args, CONFIG)
     ask.assert_not_called()
 
     clear_halt()
     with pytest.raises(StopLoop):
-        run._run_multi_strategy(args)
+        run._run_multi_strategy(args, CONFIG)
     ask.assert_called_once()
 
 
