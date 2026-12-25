@@ -147,7 +147,9 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 
 ## Known issues
 
-- `wheel-live` can't see whether an order was filled. So on the evening of every trading day it compares your account with what it thinks it holds. While the two differ it logs an error and sends nothing, so after a sale that was refused or never filled it stands still until you restart it. A restart makes it forget everything, and it needs 30 trading days of prices before its first order. It doesn't trade while you're already short an option on the same stock.
+- `wheel-live` can't sell anything at the moment. It makes its money by selling options, and the default limits in `trading_algo/risk.py` refuse every sale that leaves you short.
+- `wheel-live` can't see whether an order was filled. So on the evening of every trading day it compares your account with what it thinks it holds. While the two differ it sells nothing, and it only buys back an option that the account really has. It sends that order once. If it doesn't fill, buy the option back yourself. Compare your positions at Interactive Brokers after every order.
+- `wheel-live` doesn't reconnect after it loses IB Gateway, and the nightly restart probably cuts it off every time (not tested). When you start `wheel-live` again it has forgotten what it holds, and it needs 30 trading days of prices before its first order.
 - `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
 - Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
 - The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
