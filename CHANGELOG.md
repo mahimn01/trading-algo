@@ -4,6 +4,30 @@ Complete project history, regenerated from `git log` on 2026-04-14. Every
 commit on `main` (and every commit pending merge) is listed with its author
 date and short SHA.
 
+## 2026-12
+
+### Unreleased: order safety and two backtest fixes
+
+- Cancelling works during a halt: `cancel-order`, `ibkr_tool cancel` and
+  `ibkr_tool cancel-all`. Placing and changing orders stay refused.
+- With `TRADING_CONSTITUTION_REQUIRED=true`, every trading loop checks each
+  order against the 16 written rules right before sending it. Before, the
+  broker refused every order of a loop.
+- `run.py` and `python -m trading_algo.run_momentum_live` read `.env` and
+  need `TRADING_LIVE_ENABLED=true`. They also follow `TRADING_DRY_RUN`,
+  `TRADING_CONSTITUTION_REQUIRED` and `TRADING_CONFIRM_TOKEN_REQUIRED`. New
+  option `run.py --confirm-token`.
+- `data/audit` and `data/idempotency.sqlite` are always in the project
+  folder. They used to be in the folder a command was started from, and
+  files left there are no longer read.
+- The stock backtester decides only when every stock's bar of that time is
+  in. With several stocks it used to see a little of the next day's prices.
+- Slippage in the stock backtester always goes against the trade. Selling
+  part of a position used to get a better price than the market's.
+- Ran the ten-year backtest again. The return fell from 151.28% to 79.57%
+  with the first of these two fixes and to 71.06% with both. The Sharpe
+  ratio fell from 0.48 to 0.18 and 0.13.
+
 ## 2026-10
 
 ### Unreleased — NautilusTrader backtest path

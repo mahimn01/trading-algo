@@ -152,7 +152,7 @@ MomentumConfig(
    ```bash
    cd /Users/mahimnpatel/Documents/Dev/randomThings
    source .venv/bin/activate
-   python run_momentum_live.py
+   TRADING_LIVE_ENABLED=true python -m trading_algo.run_momentum_live
    ```
 
 3. **Select configuration** (Conservative/Moderate/Aggressive)
