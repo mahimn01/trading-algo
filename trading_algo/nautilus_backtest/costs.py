@@ -172,10 +172,7 @@ class RealisticCosts(ExecutionCosts):
 
 @dataclass
 class LegacyCosts(ExecutionCosts):
-    """Flat bps slippage and per-share commission, as in the repo's runner.
-
-    Unlike the runner, slippage always moves against the order's actual side.
-    """
+    """Flat bps slippage and per-share commission, as in the repo's runner."""
 
     slippage_bps: float = 2.0
     commission_per_share: float = 0.0035

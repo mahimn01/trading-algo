@@ -258,6 +258,38 @@ class TestBacktestRunner:
         # For a buy, exec price = 100 + 100 * 10/10000 = 100.10
         assert runner._trades[0]["price"] == pytest.approx(100.10)
 
+    @pytest.mark.parametrize(
+        ("held", "direction", "traded", "price"),
+        [
+            (100, 1, "SELL", 99.90),    # half of a long is sold: gets less
+            (-100, -1, "BUY", 100.10),  # half of a short is bought back: pays more
+            (100, -1, "SELL", 99.90),   # from long to short
+            (-100, 1, "BUY", 100.10),   # from short to long
+        ],
+    )
+    def test_slippage_goes_against_the_trade(
+        self, held: int, direction: int, traded: str, price: float
+    ) -> None:
+        from trading_algo.multi_strategy.backtest_runner import (
+            MultiStrategyBacktestRunner,
+            MultiStrategyBacktestConfig,
+        )
+        cfg = MultiStrategyBacktestConfig(slippage_bps=10.0)
+        runner = MultiStrategyBacktestRunner(MultiStrategyController(), cfg)
+        runner._current_prices["AAPL"] = 100.0
+        runner._positions["AAPL"] = held  # worth 10% of the equity
+
+        runner._open_position(
+            StrategySignal(
+                strategy_name="A", symbol="AAPL", direction=direction,
+                target_weight=0.05, confidence=0.8,
+            ),
+            datetime(2025, 1, 15, 10, 0),
+        )
+
+        assert runner._trades[0]["side"] == traded
+        assert runner._trades[0]["price"] == pytest.approx(price)
+
     def test_build_results_computes_metrics(self):
         from trading_algo.multi_strategy.backtest_runner import (
             MultiStrategyBacktestRunner,

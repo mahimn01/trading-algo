@@ -366,10 +366,6 @@ class MultiStrategyBacktestRunner:
         if price is None or price <= 0 or self._equity <= 0:
             return
 
-        # Apply slippage
-        slippage = price * (self.config.slippage_bps / 10000)
-        exec_price = price + slippage if sig.direction > 0 else price - slippage
-
         # Compute desired dollar amount, capped at MAX_POSITION_PCT
         weight = min(abs(sig.target_weight), self.MAX_POSITION_PCT)
         target_dollar = self._equity * weight * sig.direction
@@ -391,6 +387,10 @@ class MultiStrategyBacktestRunner:
             delta_dollar = np.sign(delta_dollar) * max_new_exposure
         elif max_new_exposure <= 0:
             return  # At exposure limit
+
+        # Apply slippage against the trade, which is a sale when a long shrinks
+        slippage = price * (self.config.slippage_bps / 10000)
+        exec_price = price + slippage if delta_dollar > 0 else price - slippage
 
         delta_shares = delta_dollar / exec_price
         if abs(delta_shares) < 0.01:

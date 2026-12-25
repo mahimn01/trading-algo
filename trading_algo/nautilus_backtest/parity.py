@@ -6,10 +6,11 @@ at the next open. They should then agree on every trade's date and side, and
 on NAV up to whole-share rounding.
 
 The check runs at $100M with zero slippage. At that size whole-share rounding
-is negligible (the runner trades fractional shares). Zero slippage sidesteps a
-runner bug that applies slippage in the trader's favour when selling down a
-long. The runner's sub-share rebalances, which NautilusTrader cannot place,
-are left out of the trade comparison.
+is negligible (the runner trades fractional shares). Slippage is zero because
+the runner used to apply it in the trader's favour when selling down a long.
+That is fixed, but the check has not been repeated with slippage on. The
+runner's sub-share rebalances, which NautilusTrader cannot place, are left out
+of the trade comparison.
 
 Runs with several symbols are reported as not comparable. The runner used to
 decide as soon as the first symbol's new bar arrived, so it traded on partly
