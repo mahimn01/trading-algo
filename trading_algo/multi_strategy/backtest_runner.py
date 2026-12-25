@@ -5,7 +5,8 @@ Runs all strategies simultaneously on the same historical data to
 measure combined portfolio performance and diversification benefit.
 
 Enterprise features:
-  1. NEXT-BAR OPEN execution: signals on bar N fill at bar N+1 OPEN
+  1. NEXT-BAR OPEN execution: signals on bar N, decided once every symbol's
+     bar N is in, fill at bar N+1 OPEN
   2. VWAP entry prices on position adds (not overwrite)
   3. Per-strategy attribution tracking
   4. Diversification benefit measurement (combined vs individual Sharpe)
@@ -17,6 +18,7 @@ import heapq
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, date
+from itertools import groupby
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -169,48 +171,50 @@ class MultiStrategyBacktestRunner:
             return ((bar.timestamp, sym, bar) for bar in bars)
 
         iterables = [_tagged(sym, bars) for sym, bars in data.items()]
-        all_bars_iter = heapq.merge(*iterables, key=lambda x: x[0])
-        all_bars = list(all_bars_iter)
+        merged = heapq.merge(*iterables, key=lambda x: x[0])
+        # One step per timestamp, with the bars of every symbol at that time
+        steps = [(ts, list(bars)) for ts, bars in groupby(merged, key=lambda x: x[0])]
 
-        if not all_bars:
+        if not steps:
             return self._build_results()
 
         if progress_callback:
-            progress_callback(0.05, f"Processing {len(all_bars)} bars across {len(data)} symbols")
+            progress_callback(0.05, f"Processing {len(steps)} time steps across {len(data)} symbols")
 
         # Process bars
-        total = len(all_bars)
+        total = len(steps)
         last_day = None
         daily_equity_open = self._equity
         bars_since_signal = 0
         signal_interval = self.config.signal_interval_bars
         day_count = 0
 
-        for i, (ts, symbol, bar) in enumerate(all_bars):
-            o = bar.open
-            h = bar.high
-            l = bar.low
-            c = bar.close
-            v = bar.volume
+        for i, (ts, bars_now) in enumerate(steps):
+            # ── 1. EXECUTE pending signals of every symbol at its OPEN ──
+            for _, symbol, bar in bars_now:
+                self._current_opens[symbol] = bar.open
+                self._execute_pending_for_symbol(symbol, ts)
 
-            # ── 1. EXECUTE pending signals for this symbol at OPEN ──
-            self._current_opens[symbol] = o
-            self._execute_pending_for_symbol(symbol, ts)
+            # ── 2. Feed every bar of this time to the controller ──
+            # Decide only after the last one. A decision taken earlier would
+            # fill in the remaining symbols at the open of this same time.
+            for _, symbol, bar in bars_now:
+                self.controller.update(
+                    symbol, ts, bar.open, bar.high, bar.low, bar.close, bar.volume
+                )
+                self._current_prices[symbol] = bar.close
 
-            # ── 2. Feed to controller ──
-            self.controller.update(symbol, ts, o, h, l, c, v)
-            self._current_prices[symbol] = c
-
-            # Update position values (only when symbol has an open position)
-            if symbol in self._positions:
+            # Update position values (only when a symbol has an open position)
+            if any(symbol in self._positions for _, symbol, _ in bars_now):
                 self._update_equity()
 
             # Track daily boundaries
             current_day = ts.date()
             is_new_day = last_day is not None and current_day != last_day
 
-            # Intraday signal generation at configured interval
-            bars_since_signal += 1
+            # Intraday signal generation at configured interval, which counts
+            # the bars of all symbols together
+            bars_since_signal += len(bars_now)
             if (
                 signal_interval > 0
                 and bars_since_signal >= signal_interval
@@ -223,10 +227,10 @@ class MultiStrategyBacktestRunner:
                 )
                 self._process_signals(signals, ts)
                 self._sync_portfolio_state(daily_equity_open)
-                bars_since_signal = 0
+                bars_since_signal %= signal_interval
 
             if is_new_day:
-                # Daily trailing stop checks (uses prior day close prices)
+                # Daily trailing stop checks (uses the close of the day's first bar)
                 if self.config.trailing_stop_pct > 0:
                     for sym in list(self._positions):
                         px = self._current_prices.get(sym, 0)
@@ -255,7 +259,7 @@ class MultiStrategyBacktestRunner:
                     )
                     self._process_signals(signals, ts)
                     self._sync_portfolio_state(daily_equity_open)
-                    bars_since_signal = 0
+                    bars_since_signal = len(bars_now) - 1
 
                 # Record equity and daily return
                 self._equity_curve.append(self._equity)
@@ -282,11 +286,11 @@ class MultiStrategyBacktestRunner:
             last_day = current_day
 
             if progress_callback and i % (total // 20 + 1) == 0:
-                progress_callback(0.05 + 0.90 * (i / total), f"Bar {i}/{total}")
+                progress_callback(0.05 + 0.90 * (i / total), f"Step {i}/{total}")
 
         # Final day: close all open positions to realise P&L
-        if all_bars:
-            last_ts = all_bars[-1][0]
+        if steps:
+            last_ts = steps[-1][0]
             for sym in list(self._positions):
                 self._close_position(sym, last_ts)
             self._update_equity()

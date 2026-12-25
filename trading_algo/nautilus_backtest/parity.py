@@ -11,9 +11,10 @@ runner bug that applies slippage in the trader's favour when selling down a
 long. The runner's sub-share rebalances, which NautilusTrader cannot place,
 are left out of the trade comparison.
 
-With several symbols the committed runner generates each day's signals as soon
-as the first symbol's new bar arrives, so it trades on partly next-day data.
-Those runs are reported as not comparable instead of being forced to match.
+Runs with several symbols are reported as not comparable. The runner used to
+decide as soon as the first symbol's new bar arrived, so it traded on partly
+next-day data. It waits for every symbol now, but no such run has been
+reconciled with NautilusTrader since.
 """
 
 from __future__ import annotations
@@ -74,9 +75,9 @@ def run_parity(
         return ParityReport(
             status="not_comparable",
             note=(
-                "The committed runner generates signals when the first symbol's "
-                "new-day bar arrives, before the other symbols' bars, so it trades "
-                "on partly next-day data. Only single-symbol runs are compared."
+                "Only single-symbol runs are compared. With several symbols the "
+                "runner used to trade on partly next-day data. It no longer does, "
+                "but those runs have not been reconciled since."
             ),
         )
     legacy = replace(
