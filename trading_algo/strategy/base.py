@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
-from trading_algo.broker.base import MarketDataSnapshot
+from trading_algo.broker.base import MarketDataSnapshot, Position
 from trading_algo.halt import is_halted
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orders import TradeIntent
@@ -16,6 +16,8 @@ log = logging.getLogger(__name__)
 class StrategyContext:
     now_epoch_s: float
     get_snapshot: Callable[[InstrumentSpec], MarketDataSnapshot]
+    # What the account holds. None in a dry run, where orders are never sent and so never show up there.
+    get_positions: Callable[[], list[Position]] | None = None
 
 
 class Strategy(Protocol):

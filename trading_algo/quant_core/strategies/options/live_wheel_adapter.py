@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import deque
-from dataclasses import dataclass, field
+from collections import Counter, deque
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from trading_algo.broker.base import Bar, MarketDataSnapshot
+from trading_algo.broker.base import Bar, MarketDataSnapshot, Position
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.orders import TradeIntent
 from trading_algo.quant_core.strategies.options.wheel import (
@@ -66,6 +66,10 @@ class LiveWheelConfig:
     iv_rv_window: int = 30
 
 
+# Expiry, right and strike of an option, or three times None for the shares
+_Holding = tuple[str | None, str | None, float | None]
+
+
 class LiveWheelAdapter:
     """Adapter that makes the Wheel strategy executable via Engine."""
 
@@ -73,7 +77,7 @@ class LiveWheelAdapter:
 
     def __init__(self, cfg: LiveWheelConfig) -> None:
         self.cfg = cfg
-        self.wheel = WheelStrategy(cfg.wheel_config)
+        self.wheel = WheelStrategy(replace(cfg.wheel_config, reopen_same_day=False))
         self._stock_instrument = InstrumentSpec(
             kind="STK", symbol=cfg.symbol.upper(), exchange="SMART", currency="USD",
         )
@@ -81,11 +85,17 @@ class LiveWheelAdapter:
         self._iv_series: deque[float] = deque(maxlen=cfg.price_history_bars)
         self._initialized = False
         self._current_short_spec: InstrumentSpec | None = None
+        self._held_before: Counter[_Holding] | None = None  # in the account before the first trade
         self._last_tick_date: str | None = None
 
     def on_tick(self, ctx: StrategyContext) -> list[TradeIntent]:
         now = datetime.fromtimestamp(ctx.now_epoch_s, tz=timezone.utc)
-        today_str = now.strftime("%Y-%m-%d")
+        now = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        today_str = now.strftime("%Y%m%d")
+
+        # A UTC day starts in the evening in New York, so on Sunday and Monday there was no trading since the last tick
+        if now.weekday() in (6, 0):
+            return []
 
         if today_str == self._last_tick_date:
             return []
@@ -108,9 +118,16 @@ class LiveWheelAdapter:
             log.info("Wheel: warming up price history (%d/%d)", len(self._price_history), self.cfg.iv_rv_window)
             return []
 
+        if ctx.get_positions is not None and not self._account_agrees(ctx.get_positions(), today_str):
+            return []
+
         iv = self._compute_iv()
         self._iv_series.append(iv)
         iv_rank = self._compute_iv_rank()
+
+        # The option expires on a third Friday, and the first tick after its last session is on the next UTC day
+        expiry = datetime.strptime(next_monthly_expiry(now, self.cfg.wheel_config.target_dte), "%Y%m%d").date()
+        self.wheel.cfg = replace(self.wheel.cfg, target_dte=(expiry - now.date()).days + 1)
 
         events = self.wheel.on_bar(now, price, iv, iv_rank)
         intents = self._events_to_intents(events, now, snap)
@@ -123,6 +140,44 @@ class LiveWheelAdapter:
             )
 
         return intents
+
+    def _account_agrees(self, positions: list[Position], today: str) -> bool:
+        """Whether the account holds what the strategy believes in. If not, nothing may be sent.
+
+        The strategy counts every order as filled. After a refused sale it would buy back an option it never sold, and
+        after a buy-back that didn't fill it would sell the next option on top of the old one.
+        """
+        symbol = self._stock_instrument.symbol
+        held: Counter[_Holding] = Counter()
+        for position in positions:
+            what = position.instrument
+            if what.symbol == symbol and what.kind in ("STK", "OPT"):
+                held[what.expiry, what.right, what.strike] += position.quantity
+
+        if self._held_before is None:
+            if any(expiry and quantity < 0 for (expiry, _, _), quantity in held.items()):
+                log.error("Wheel: the account is already short an option on %s. Nothing is sent until it is gone.", symbol)
+                return False
+            self._held_before = held
+
+        believed = Counter(self._held_before)
+        believed[None, None, None] += self.wheel.stock_qty
+        if self.wheel.short_option is not None:
+            spec = self._current_short_spec
+            believed[spec.expiry, spec.right, spec.strike] -= self.wheel.short_option.contracts
+
+        differ = [
+            holding for holding in held.keys() | believed.keys()
+            if held[holding] != believed[holding] and (holding[0] or today) >= today  # an expired option disappears by itself
+        ]
+        for holding in differ:
+            log.error(
+                "Wheel: %s %s: the account has %g and the strategy believes in %g. Nothing is sent while they differ. "
+                "Possible reasons: an order that is still open, was refused or was only partly filled, a trade of your "
+                "own, or a wrong guess at whether an expired option was exercised.",
+                symbol, " ".join(map(str, holding)) if holding[0] else "shares", held[holding], believed[holding],
+            )
+        return not differ
 
     def _compute_iv(self) -> float:
         """Estimate annualized realized volatility from recent closes as IV proxy."""

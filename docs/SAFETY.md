@@ -50,7 +50,7 @@ The commands that cancel one order may not find an order that another program se
 
 - `python -m trading_algo.ibkr_tool` connects to port 4001 by default, which is the live account. It asks for `--yes` on every order instead of the settings above. The halt and the constitution check do apply to it.
 - `run.py` and `python -m trading_algo.run_momentum_live` only trade on paper accounts, whatever the settings say. Apart from that they read the same settings, so they need `TRADING_LIVE_ENABLED=true` and follow `TRADING_CONSTITUTION_REQUIRED`. They want the token only if `TRADING_CONFIRM_TOKEN_REQUIRED=true`, and they skip the limits in `trading_algo/risk.py`. `run.py` sends nothing with `--dry-run` or `TRADING_DRY_RUN=true`. The other one has no dry run, so it doesn't start with `TRADING_DRY_RUN=true`.
-- `wheel-live` and `run.py --multi-strategy` have known mistakes in the orders they send. Read [Known issues](../README.md#known-issues) before you use them.
+- `run.py --multi-strategy` has known mistakes in the orders it sends, and `wheel-live` stands still after an order that didn't fill. Read [Known issues](../README.md#known-issues) before you use them.
 
 ## How to work with it
 

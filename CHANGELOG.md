@@ -19,6 +19,13 @@ date and short SHA.
   option `run.py --confirm-token`.
 - `wheel-live` buys back as many contracts as it sold. It used to buy back
   the number of its next trade, or 1.
+- `wheel-live` compares the account with what the strategy believes before
+  every decision, and sends nothing while they differ. It used to count every
+  order as filled. After a refused sale it bought back an option it never
+  sold, and after a buy-back that didn't fill it sold the next one on top.
+- `wheel-live` knows when its option really expires. It used to be up to 17
+  days off. It also sells the next option a day after the last one is gone,
+  and no longer counts Saturday and Sunday as trading days.
 - `data/audit` and `data/idempotency.sqlite` are always in the project
   folder. They used to be in the folder a command was started from, and
   files left there are no longer read.

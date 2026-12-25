@@ -84,6 +84,7 @@ class Engine:
         return StrategyContext(
             now_epoch_s=time.time(),
             get_snapshot=self._md.get_snapshot,
+            get_positions=None if self.config.dry_run else self.broker.get_positions,
         )
 
     def _handle_intents(self, ctx: StrategyContext, intents: list[TradeIntent]) -> None:

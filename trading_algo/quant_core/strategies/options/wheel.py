@@ -47,6 +47,7 @@ class WheelConfig:
     target_dte: int = 45             # ideal DTE when opening (45 is optimal per research)
     profit_target: float = 0.50      # close at 50 % of max profit (0 = disabled)
     roll_dte: int = 14               # roll when <= N DTE (0 = let expire)
+    reopen_same_day: bool = True     # False = sell the next option a day after the last one is gone
     stop_loss: float = 0.0           # close CSP at Nx premium loss (0 = no stop)
     min_iv_rank: float = 25.0        # don't sell when IV rank below this
     min_premium_pct: float = 0.005   # minimum premium as % of underlying
@@ -243,7 +244,7 @@ class WheelStrategy:
             bar_events.extend(self._manage_position(date, price, iv))
 
         # 3. Open new position if idle
-        if self.short_option is None:
+        if self.short_option is None and (self.cfg.reopen_same_day or not bar_events):
             bar_events.extend(self._open_new_position(date, price, iv, iv_rank))
 
         # Record equity using sim date, NOT wall-clock time
