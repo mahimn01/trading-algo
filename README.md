@@ -43,23 +43,29 @@ The three that passed all sell options on the S&P 500. They earn a little most m
 
 ## How the strategies are doing
 
-Far worse than just holding the market. From 2016 to February 2026 SPY, a fund that follows the S&P 500, gained 237%. Five of the stock strategies together came nowhere near that. They beat it in two of the ten full years, 2018 and 2022, when SPY itself lost money.
+Worse than just holding the market. In a backtest from 2016 to February 2026, five of the stock strategies together made 102%. SPY, a fund that follows the S&P 500, gained 235%. Neither number counts dividends.
 
-I'm not giving the exact number, because this page has had two wrong ones. It said 151%, and then 71% for an hour. So far I've found six mistakes. These five are fixed:
+They also took less risk. On average only about a third of the account was invested, and the rest was cash that earned nothing. Their worst drop was 10%, SPY's was 33%. They did better than SPY in two of the ten full years, 2018 and 2022, when SPY lost money. A third of the account in SPY would have made 55%.
+
+I still don't think they are better than luck:
+
+- **They fail the check.** I tried at least 18 setups on these prices. With that counted in, the deflated Sharpe ratio is 0.82 at most, and it has to be above 0.95.
+- **All of the profit comes from one of them.** On its own, momentum made 120%. Three of the others lost money on their own, and the fourth made less than half a percent.
+- **I picked the seven stocks when I already knew how they had done.** Nvidia is one of them. Always keeping a third of the account in equal parts of the seven, without any strategy, would have made 162%.
+
+The [full report](backtest_results/10yr_validated_report.txt) has every year, and each strategy on its own.
+
+This page has had two wrong numbers, 151% and then 71% for an hour. So far about twenty mistakes in the test have been found and fixed. The [changelog](CHANGELOG.md) lists them. Some of them:
 
 - The backtester saw a little of the next day's prices.
 - It got slippage backwards when it sold part of a position.
-- A position near its limit couldn't shrink or turn round when a strategy asked for it.
-- It charged commission on too many shares, up to 40 times too many for Nvidia.
+- Four of the strategies were written for one price a day and got one every five minutes. So the 200-day average in momentum covered less than three days.
+- When a strategy stopped naming a stock, the backtester took that for "keep it", and kept it until something else sold it.
 - The Orchestrator strategy stopped trading for good after two weeks.
 
-The sixth isn't fixed yet. The test runs at the wrong pace for all five strategies. Four were written for one price a day and get one every five minutes, so the 200-day average in the momentum strategy covers less than three days. The fifth, the Orchestrator, is a day trader that sells everything at 15:55. The test never asks it at that time, so it keeps its stocks overnight. The [full report](backtest_results/10yr_validated_report.txt) still has this mistake in it.
+The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
 
-The result also hangs on small things. It comes out more than ten points lower with slippage of 0.03% instead of 0.02%, or when the trading day starts at 09:35 instead of 09:30.
-
-The nine crypto strategies did worse than holding Bitcoin in my last run, from March 2026. I don't trust that result either, because the crypto backtester still has mistakes ([Known issues](#known-issues)).
-
-Neither group has a report from the check yet.
+The deflated Sharpe ratio is only one of the six tests above. Neither the stock nor the crypto strategies have been through all six yet.
 
 ## What's inside
 
@@ -116,7 +122,7 @@ The stock prices aren't in the repo, because Interactive Brokers doesn't allow p
 | Command | What it does |
 |---|---|
 | `python scripts/validate_wheel.py --symbol AAPL` | Puts one options strategy through the check, in a few seconds |
-| `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. Takes about 18 minutes with eight processes |
+| `python scripts/run_10yr_backtest.py` | Backtests five of the stock strategies from 2016 to 2026. Takes 25 to 35 minutes with eight processes |
 
 These need Interactive Brokers' TWS or IB Gateway running:
 

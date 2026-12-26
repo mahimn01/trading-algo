@@ -55,12 +55,11 @@ date and short SHA.
   Interactive Brokers. The runner has two new settings for this, `splits`
   and `min_commission`. The other backtest scripts don't use them yet.
 - Ran the ten-year backtest again with these five mistakes fixed. The return
-  is -10.78%, the Sharpe ratio is -0.66, and SPY gained 237.11%. The files
-  `backtest_results/10yr_*` are from this run. A sixth mistake is still in
-  it, because the test runs at the wrong pace. Pairs, momentum, cross-asset
-  and flow pressure were written for one price a day and get one every five
+  fell to -10.78% and the Sharpe ratio to -0.66. A sixth mistake was still in
+  it, because the test ran at the wrong pace. Pairs, momentum, cross-asset and
+  flow pressure were written for one price a day and got one every five
   minutes. The Orchestrator sells everything at 15:55, but the test never
-  asks it after 15:20.
+  asked it after 15:20.
 - The stock backtester counts every sale of a part of a position as a closed
   trade, with the profit on those shares. It used to count only positions
   that were sold completely, and the profit factor matched the wrong buys and
@@ -69,7 +68,7 @@ date and short SHA.
   how many bars are missing, and says that its windows are separate runs from
   a fresh start. For each window it also gives the Sharpe ratio of the
   ten-year run on the same dates. The deflated Sharpe ratio counts at least
-  12 setups that were tried. It used to count 4.
+  18 setups that were tried. It used to count 4.
 - `download_10yr_data.py` gives Interactive Brokers the end time with its time
   zone. Without one it was read as UTC, so the saved prices miss the
   afternoon of 517 out of 522 Wednesdays. To get them, run it again with
@@ -81,9 +80,8 @@ date and short SHA.
 - The deflated Sharpe ratio is worked out from the daily Sharpe ratio. The
   ten-year script, `run_validated_backtest.py`, `WalkForwardValidator` and
   `BacktestValidator` gave it the yearly one, which made almost every result
-  look certain. For the ten-year test it was 0.184 then and is close to zero
-  now. It would have to be above 0.95. The reports in
-  `validation_reports/` always had this right.
+  look certain. For the ten-year test it was 0.184 at that point, and it has to
+  be above 0.95. The reports in `validation_reports/` always had this right.
 - The ten-year report says "NO EDGE" when the Sharpe ratio it compares with
   isn't above zero. It used to say "ACCEPTABLE" and "ROBUST".
 - `run.py --multi-strategy` brings the account to what its strategies want.
@@ -183,6 +181,18 @@ date and short SHA.
   flow pressure. The two accounts never differ by more than 0.0001%.
 - The Sharpe ratios of the stock backtests subtract no interest, because cash
   earns none there. They used to subtract 4.5% a year.
+- Ran the ten-year backtest again after all of these changes. The five
+  strategies gained 101.59%, with a Sharpe ratio of 0.98 and a largest drop of
+  9.83%. SPY gained 235.09% between the same moments. With at least
+  18 setups tried, the deflated Sharpe ratio is 0.816 at most, so the result
+  doesn't pass the check. The files `backtest_results/10yr_*` are from this
+  run. The settings were written down before it and not changed after it. Test
+  runs the night before, with similar settings, had made about 75% to 90%.
+- All of the profit comes from momentum, which gained 119.54% alone. Flow
+  pressure alone gained 0.42%. Cross-asset lost 1.29%, pairs 3.89% and the
+  Orchestrator 8.09%. On average 33.3% of the account was in stocks. Always
+  keeping that share in equal parts of the seven stocks, without any
+  strategy, would have gained 161.79%, and in SPY 54.60%.
 - The tests run on GitHub on every push, with Python 3.11 and 3.13.
 
 ## 2026-10
