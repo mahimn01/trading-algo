@@ -12,10 +12,10 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.short_term_reversal import (
     ShortTermReversalStrategy,
@@ -25,15 +25,16 @@ from trading_algo.quant_core.strategies.short_term_reversal import (
 logger = logging.getLogger(__name__)
 
 
-class ReversalStrategyAdapter(TradingStrategy):
+class ReversalStrategyAdapter(DailyAdapter):
     """
     Wraps ShortTermReversalStrategy as a TradingStrategy.
 
-    Needs at least ``lookback_days + vol_lookback`` bars to produce
+    Needs at least ``lookback_days + vol_lookback`` days to produce
     its first signal.
     """
 
     def __init__(self, config: Optional[ReversalConfig] = None):
+        super().__init__()
         self._reversal = ShortTermReversalStrategy(config)
         self._config = config or ReversalConfig()
         self._state = StrategyState.WARMING_UP
@@ -49,18 +50,9 @@ class ReversalStrategyAdapter(TradingStrategy):
     def state(self) -> StrategyState:
         return self._state
 
-    def update(
-        self,
-        symbol: str,
-        timestamp: datetime,
-        open_price: float,
-        high: float,
-        low: float,
-        close: float,
-        volume: float,
-    ) -> None:
-        self._reversal.update(symbol, close)
-        self._current_prices[symbol] = close
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
+        self._reversal.update(symbol, price)
+        self._current_prices[symbol] = price
         self._bars_per_symbol[symbol] += 1
         self._bar_counter += 1
 
@@ -74,7 +66,7 @@ class ReversalStrategyAdapter(TradingStrategy):
             if ready >= 3:  # Need at least 3 symbols for ranking
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -82,9 +74,9 @@ class ReversalStrategyAdapter(TradingStrategy):
         if self._state != StrategyState.ACTIVE:
             return []
 
-        # Only rebalance on schedule
+        # Between two rebalancing days it keeps what it has
         if not self._reversal.should_rebalance():
-            return []
+            return self._decision
 
         rev_signals = self._reversal.generate_signals(symbols)
 
@@ -110,6 +102,7 @@ class ReversalStrategyAdapter(TradingStrategy):
         return 0.0  # Tracked externally
 
     def reset(self) -> None:
+        super().reset()
         self._reversal.reset()
         self._bars_per_symbol.clear()
         self._current_prices.clear()

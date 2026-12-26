@@ -89,6 +89,42 @@ class TestOrchestratorBackwardCompat:
         feed(611, 612)
         assert "Cooldown" not in orch.generate_signal("AAPL", datetime(2025, 7, 3, 12, 0)).reason
 
+    def test_nothing_is_bought_from_the_time_on_at_which_everything_is_sold(self) -> None:
+        orch = create_orchestrator()
+        start = datetime(2025, 7, 1, 9, 30)
+        for i in range(60):
+            orch.update_asset("AAPL", start + timedelta(minutes=5 * i), 100, 101, 99, 100, 1_000)
+        assert orch.generate_signal("AAPL", datetime(2025, 7, 1, 15, 54)).reason != "End of day"
+        assert orch.generate_signal("AAPL", datetime(2025, 7, 1, 15, 55)).reason == "End of day"
+
+        orch.positions["AAPL"] = {
+            "direction": 1, "entry_price": 100.0, "stop_loss": 50.0, "take_profit": 150.0,
+            "best_price": 100.0, "atr": 2.0, "trailing_active": False,
+        }
+        assert orch.generate_signal("AAPL", datetime(2025, 7, 1, 15, 54)).action == "hold"
+        assert orch.generate_signal("AAPL", datetime(2025, 7, 1, 15, 55)).action == "sell"
+
+    @pytest.mark.parametrize("first_bar", [datetime(2025, 7, 1, 9, 30), datetime(2025, 7, 1, 9, 35)])
+    def test_a_day_starts_with_its_first_bar(self, first_bar: datetime) -> None:
+        """Some sources give a bar the time of its start. The day used to begin at 9:35, so its first bar was lost."""
+        orch = create_orchestrator()
+        for day in range(2):
+            for n, price in enumerate((100, 104, 97, 101)):
+                price += 50 * day
+                orch.update_asset("AAPL", first_bar + timedelta(days=day, minutes=5 * n), price, price + 1, price - 1, price, 10)
+        state = orch.asset_states["AAPL"]
+        assert (state.day_open, state.day_high, state.day_low, state.day_volume) == (150, 155, 146, 40)
+
+    def test_regime_model_gets_prices_after_the_price_list_is_full(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The list keeps 500 bars. Counting with its length gave the model no new prices after the sixth day."""
+        orch = create_orchestrator()
+        fed: list[int] = []
+        monkeypatch.setattr(orch._quant_edge, "update_regime", lambda prices: fed.append(len(prices)))
+        start = datetime(2025, 7, 1, 9, 30)
+        for i in range(10 * 78):
+            orch.update_asset("SPY", start + timedelta(minutes=5 * i), 100, 101, 99, 100, 1_000)
+        assert len(fed) == 10
+
     def test_custom_config_overrides(self) -> None:
         cfg = OrchestratorConfig(
             min_consensus_edges=3,

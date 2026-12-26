@@ -1,6 +1,6 @@
 """Tests for the multi-strategy controller and adapters."""
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -644,14 +644,14 @@ class TestMomentumAdapter:
         assert adapter.name == "PureMomentum"
         assert adapter.state == StrategyState.WARMING_UP
 
-        # Feed 9 bars — still warming up
+        # Feed 9 days — still warming up
         ts = datetime(2025, 6, 15, 10, 0)
         for i in range(9):
-            adapter.update("AAPL", ts, 100 + i, 101 + i, 99 + i, 100.5 + i, 1000)
+            adapter.update("AAPL", ts + timedelta(days=i), 100 + i, 101 + i, 99 + i, 100.5 + i, 1000)
         assert adapter.state == StrategyState.WARMING_UP
 
-        # 10th bar — should activate
-        adapter.update("AAPL", ts, 110, 111, 109, 110, 1000)
+        # 10th day — should activate
+        adapter.update("AAPL", ts + timedelta(days=9), 110, 111, 109, 110, 1000)
         assert adapter.state == StrategyState.ACTIVE
 
     def test_no_signals_during_warmup(self):
@@ -682,7 +682,7 @@ class TestMomentumAdapter:
         ts = datetime(2025, 6, 15, 10, 0)
 
         for i in range(10):
-            adapter.update("AAPL", ts, 100 + i, 101 + i, 99 + i, 100 + i, 1000)
+            adapter.update("AAPL", ts + timedelta(days=i), 100 + i, 101 + i, 99 + i, 100 + i, 1000)
         assert adapter.state == StrategyState.ACTIVE
 
         adapter.reset()

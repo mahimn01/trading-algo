@@ -28,7 +28,6 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 from datetime import datetime
 from scipy import stats
-from collections import deque
 
 
 @dataclass
@@ -84,9 +83,6 @@ class PairsTradingStrategy:
         self.dates = []
         self.trades = []
 
-        # Spread history for each pair
-        self.spread_history: Dict[str, deque] = {}
-
     def calculate_correlation(
         self,
         prices_a: np.ndarray,
@@ -141,6 +137,16 @@ class PairsTradingStrategy:
     ) -> float:
         """Calculate current spread."""
         return price_a - beta * price_b
+
+    def calculate_spread_history(
+        self,
+        prices_a: np.ndarray,
+        prices_b: np.ndarray,
+        beta: float
+    ) -> np.ndarray:
+        """Calculate the spreads of the lookback period, all with the same beta."""
+        n = min(len(prices_a), len(prices_b), self.config.lookback_period)
+        return prices_a[-n:] - beta * prices_b[-n:]
 
     def calculate_zscore(
         self,
@@ -220,6 +226,9 @@ class PairsTradingStrategy:
         # Find tradeable pairs
         pairs = self.find_tradeable_pairs(symbols, price_data, current_date)
 
+        # A pair that was closed just now stays closed until the next decision
+        just_closed = {t['pair'] for t in self.trades if t['exit_date'] == current_date}
+
         for stock_a, stock_b, correlation, beta in pairs:
             pair_name = f"{stock_a}_{stock_b}"
 
@@ -232,33 +241,23 @@ class PairsTradingStrategy:
 
             current_spread = self.calculate_spread(price_a, price_b, beta)
 
-            # Update spread history
-            if pair_name not in self.spread_history:
-                self.spread_history[pair_name] = deque(maxlen=self.config.lookback_period)
-
             # Calculate historical spreads
-            prices_a = price_data[stock_a]
-            prices_b = price_data[stock_b]
-            n = min(len(prices_a), len(prices_b))
-
-            historical_spreads = []
-            for i in range(max(0, n - self.config.lookback_period), n):
-                spread = self.calculate_spread(prices_a[i], prices_b[i], beta)
-                historical_spreads.append(spread)
-
+            historical_spreads = self.calculate_spread_history(
+                price_data[stock_a], price_data[stock_b], beta
+            )
             if len(historical_spreads) < 10:
                 continue
 
             # Calculate Z-score
-            zscore = self.calculate_zscore(current_spread, np.array(historical_spreads))
-
-            # Update spread history
-            self.spread_history[pair_name].append(current_spread)
+            zscore = self.calculate_zscore(current_spread, historical_spreads)
 
             # Check if we already have position in this pair
             existing = any(p.pair_name == pair_name for p in self.positions)
+            if existing or pair_name in just_closed:
+                continue
 
-            if not existing:
+            # Beyond the stop loss a new position would be closed again at once
+            if abs(zscore) <= self.config.stop_loss_threshold:
                 # Entry signals
                 if zscore > self.config.entry_threshold:
                     # Spread too high - SHORT spread (short A, long B)
@@ -392,27 +391,29 @@ class PairsTradingStrategy:
             if price_a is None or price_b is None:
                 continue
 
-            # Calculate current spread and Z-score
-            current_spread = self.calculate_spread(price_a, price_b, position.beta)
+            if position.stock_a not in price_data or position.stock_b not in price_data:
+                continue
 
-            # Get historical spreads
-            pair_name = position.pair_name
-            if pair_name in self.spread_history and len(self.spread_history[pair_name]) > 0:
-                historical = np.array(self.spread_history[pair_name])
-                current_zscore = self.calculate_zscore(current_spread, historical)
+            # Calculate current Z-score with the beta of this position, as at entry
+            current_zscore = self.calculate_zscore(
+                self.calculate_spread(price_a, price_b, position.beta),
+                self.calculate_spread_history(
+                    price_data[position.stock_a], price_data[position.stock_b], position.beta
+                ),
+            )
 
-                # Exit conditions
-                if abs(current_zscore) < self.config.exit_threshold:
-                    # Spread has reverted to mean
-                    positions_to_close.append((position, price_a, price_b, 'mean_reversion'))
+            # Exit conditions
+            if abs(current_zscore) < self.config.exit_threshold:
+                # Spread has reverted to mean
+                positions_to_close.append((position, price_a, price_b, 'mean_reversion'))
 
-                elif abs(current_zscore) > self.config.stop_loss_threshold:
-                    # Stop loss - spread diverged too much
-                    positions_to_close.append((position, price_a, price_b, 'stop_loss'))
+            elif abs(current_zscore) > self.config.stop_loss_threshold:
+                # Stop loss - spread diverged too much
+                positions_to_close.append((position, price_a, price_b, 'stop_loss'))
 
-                elif (current_date - position.entry_date).days > 30:
-                    # Max holding period
-                    positions_to_close.append((position, price_a, price_b, 'max_holding'))
+            elif (current_date - position.entry_date).days > 30:
+                # Max holding period
+                positions_to_close.append((position, price_a, price_b, 'max_holding'))
 
         # Close positions
         for position, price_a, price_b, reason in positions_to_close:

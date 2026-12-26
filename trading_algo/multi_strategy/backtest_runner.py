@@ -18,7 +18,7 @@ import heapq
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from itertools import groupby
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -35,14 +35,14 @@ class MultiStrategyBacktestConfig:
     """Configuration for multi-strategy backtesting."""
     initial_capital: float = 100_000
     symbols: List[str] = field(default_factory=list)
-    start_date: Optional[date] = None
-    end_date: Optional[date] = None
+    start_date: Optional[date] = None  # Bars before it only warm the strategies up
     commission_per_share: float = 0.0035
     min_commission: float = 0.0  # per order; Interactive Brokers takes at least $0.35
     # Splits after which the prices were adjusted: first day at the new price, new shares per old one
     splits: Dict[str, List[Tuple[date, int]]] = field(default_factory=dict)
     slippage_bps: float = 2.0
-    risk_free_rate: float = 0.045  # Annual risk-free rate (current ~4.5%)
+    risk_free_rate: float = 0.0  # Yearly interest the ratios subtract. Cash earns none here
+    bar_minutes: int = 0  # Length of a bar that carries its start time. 0 = daily bars, or bars with their end time
     signal_interval_bars: int = 0  # 0 = daily only; 12 = ~hourly on 5-min data
     intraday_vol_threshold: float = 0.0  # Only intraday signals when ann vol > this (0=always)
     max_position_pct: float = 0.25  # Max % of equity per symbol
@@ -84,6 +84,8 @@ class MultiStrategyBacktestResults:
     cvar_95: float = 0.0
     max_drawdown_duration_days: int = 0
     annual_turnover: float = 0.0
+    average_invested: float = 0.0
+    """Share of the account in stocks, averaged over all bars. What is sold short is subtracted."""
 
     # Benchmark-relative metrics
     beta: float = 0.0
@@ -138,13 +140,14 @@ class MultiStrategyBacktestRunner:
         self._current_opens: Dict[str, float] = {}  # symbol -> current bar's open
         self._position_peaks: Dict[str, float] = {}  # symbol -> peak price since entry
 
-        # Next-bar-open execution queue
-        self._pending_signals: List[StrategySignal] = []
+        # Next-bar-open execution: symbol -> its latest signal, which replaces an older one
+        self._pending_signals: Dict[str, StrategySignal] = {}
 
         # Tracking
         self._equity_curve: List[float] = [self.config.initial_capital]
         self._daily_returns: List[float] = []
         self._timestamps: List[datetime] = []
+        self._invested: List[float] = []  # share of the account in stocks at every bar
         self._trades: List[Dict] = []
         self._signals_by_strategy: Dict[str, int] = {}
         self._winning_trades: int = 0
@@ -197,7 +200,7 @@ class MultiStrategyBacktestRunner:
             # ── 1. EXECUTE pending signals of every symbol at its OPEN ──
             for _, symbol, bar in bars_now:
                 self._current_opens[symbol] = bar.open
-                self._execute_pending_for_symbol(symbol, ts)
+            self._execute_pending([symbol for _, symbol, _ in bars_now], ts)
 
             # ── 2. Feed every bar of this time to the controller ──
             # Decide only after the last one. A decision taken earlier would
@@ -208,9 +211,12 @@ class MultiStrategyBacktestRunner:
                 )
                 self._current_prices[symbol] = bar.close
 
-            # Update position values (only when a symbol has an open position)
-            if any(symbol in self._positions for _, symbol, _ in bars_now):
-                self._update_equity()
+            if self.config.start_date and ts.date() < self.config.start_date:
+                continue
+
+            self._update_equity()
+            if self._equity > 0:
+                self._invested.append(1 - self._cash / self._equity)
 
             # Track daily boundaries
             current_day = ts.date()
@@ -226,14 +232,32 @@ class MultiStrategyBacktestRunner:
                 and not is_new_day
                 and self._is_high_vol()
             ):
-                signals = self.controller.generate_signals(
-                    symbols, ts, self._equity
-                )
-                self._process_signals(signals, ts)
-                self._sync_portfolio_state(daily_equity_open)
+                self._ask_controller(symbols, ts, daily_equity_open)
                 bars_since_signal %= signal_interval
 
             if is_new_day:
+                # The day before ends here. Its loss must not count for the new day.
+                self._equity_curve.append(self._equity)
+                self._timestamps.append(ts)
+
+                if daily_equity_open > 0:
+                    daily_ret = (self._equity / daily_equity_open) - 1
+                    self._daily_returns.append(daily_ret)
+                    self.controller.add_return(daily_ret)
+
+                # Reset daily counters
+                self.controller.new_trading_day()
+                daily_equity_open = self._equity
+
+                # Detect regime every 5 trading days
+                day_count += 1
+                if (
+                    day_count % 5 == 0
+                    and hasattr(self.controller, 'detect_regime')
+                    and self.controller.config.enable_regime_adaptation
+                ):
+                    self.controller.detect_regime()
+
                 # Daily trailing stop checks (uses the close of the day's first bar)
                 if self.config.trailing_stop_pct > 0:
                     for sym in list(self._positions):
@@ -258,34 +282,8 @@ class MultiStrategyBacktestRunner:
 
                 # Generate signals at day boundary for daily strategies
                 if self._equity > 0:
-                    signals = self.controller.generate_signals(
-                        symbols, ts, self._equity
-                    )
-                    self._process_signals(signals, ts)
-                    self._sync_portfolio_state(daily_equity_open)
+                    self._ask_controller(symbols, ts, daily_equity_open)
                     bars_since_signal = len(bars_now) - 1
-
-                # Record equity and daily return
-                self._equity_curve.append(self._equity)
-                self._timestamps.append(ts)
-
-                if daily_equity_open > 0:
-                    daily_ret = (self._equity / daily_equity_open) - 1
-                    self._daily_returns.append(daily_ret)
-                    self.controller.add_return(daily_ret)
-
-                # Reset daily counters
-                self.controller.new_trading_day()
-                daily_equity_open = self._equity
-
-                # Detect regime every 5 trading days
-                day_count += 1
-                if (
-                    day_count % 5 == 0
-                    and hasattr(self.controller, 'detect_regime')
-                    and self.controller.config.enable_regime_adaptation
-                ):
-                    self.controller.detect_regime()
 
             last_day = current_day
 
@@ -318,6 +316,14 @@ class MultiStrategyBacktestRunner:
         recent_vol = float(np.std(self._daily_returns[-20:]) * np.sqrt(252))
         return recent_vol >= threshold
 
+    def _ask_controller(
+        self, symbols: List[str], bar_start: datetime, daily_equity_open: float
+    ) -> None:
+        """Tell the controller what is held now, ask it, and queue its signals."""
+        self._sync_portfolio_state(daily_equity_open)
+        now = bar_start + timedelta(minutes=self.config.bar_minutes)
+        self._process_signals(self.controller.generate_signals(symbols, now, self._equity), now)
+
     def _sync_portfolio_state(self, daily_equity_open: float) -> None:
         """Sync portfolio state back to controller for accurate risk checks."""
         pos_weights: Dict[str, float] = {}
@@ -335,27 +341,31 @@ class MultiStrategyBacktestRunner:
             daily_pnl=daily_pnl,
         )
 
-    def _execute_pending_for_symbol(
-        self, symbol: str, timestamp: datetime
-    ) -> None:
-        """Execute pending signals for a specific symbol at its bar's OPEN."""
-        remaining = []
-        for sig in self._pending_signals:
-            if sig.symbol == symbol:
-                if sig.is_exit:
-                    self._close_position(sig.symbol, timestamp, use_open=True)
-                elif sig.is_entry:
-                    self._open_position(sig, timestamp, use_open=True)
+    def _execute_pending(self, symbols: List[str], timestamp: datetime) -> None:
+        """Execute the pending signals of these symbols at their bars' OPEN.
+
+        What closes or shrinks a position goes first, because the rest needs
+        its cash and its room under the exposure limit.
+        """
+        ready = [self._pending_signals.pop(s) for s in symbols if s in self._pending_signals]
+        for sig in sorted(ready, key=self._adds):
+            if sig.is_exit:
+                self._close_position(sig.symbol, timestamp, use_open=True)
             else:
-                remaining.append(sig)
-        self._pending_signals = remaining
+                self._open_position(sig, timestamp, use_open=True)
+
+    def _adds(self, sig: StrategySignal) -> bool:
+        """Whether a signal opens a position or makes it larger."""
+        held = self._positions.get(sig.symbol, 0.0) * self._current_opens[sig.symbol]
+        target = sig.direction * sig.target_weight * self._equity
+        return target * held >= 0 and abs(target) > abs(held)
 
     def _process_signals(
         self, signals: List[StrategySignal], timestamp: datetime
     ) -> None:
         """Queue signals for next-bar-open execution."""
         for sig in signals:
-            self._pending_signals.append(sig)
+            self._pending_signals[sig.symbol] = sig
 
             # Track per-strategy
             strategy = sig.strategy_name.split("+")[0]
@@ -412,6 +422,7 @@ class MultiStrategyBacktestRunner:
                 return
             delta_shares = max_cost / exec_price
             cost = delta_shares * exec_price
+            commission = self._commission(sig.symbol, delta_shares, exec_price, timestamp)
 
         self._cash -= cost + commission
 
@@ -539,7 +550,7 @@ class MultiStrategyBacktestRunner:
     ) -> MultiStrategyBacktestResults:
         """Compute final metrics using shared metrics module."""
         from backtest.metrics import compute_backtest_metrics
-        return compute_backtest_metrics(
+        results = compute_backtest_metrics(
             equity_curve=self._equity_curve,
             daily_returns=self._daily_returns,
             timestamps=self._timestamps,
@@ -552,3 +563,6 @@ class MultiStrategyBacktestRunner:
             trading_days_per_year=252,
             benchmark_daily_returns=benchmark_daily_returns,
         )
+        if self._invested:
+            results.average_invested = float(np.mean(self._invested))
+        return results

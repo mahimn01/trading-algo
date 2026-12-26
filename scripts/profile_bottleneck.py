@@ -16,7 +16,7 @@ import logging
 logging.basicConfig(level=logging.WARNING)
 
 from scripts.run_10yr_backtest import (
-    load_bar_data, build_controller_and_runner, COMBO_B_STRATEGIES,
+    load_bar_data, build_controller_and_runner, slice_with_run_up, COMBO_B_STRATEGIES,
 )
 
 def main():
@@ -31,11 +31,11 @@ def main():
     start_idx = next(i for i, b in enumerate(ref_bars) if b.timestamp.date() >= target)
     end_idx = next(i for i in range(len(ref_bars)-1, -1, -1) if ref_bars[i].timestamp.date() <= end) + 1
 
-    sliced = {sym: bars[start_idx:end_idx] for sym, bars in bar_data.items()}
+    sliced = slice_with_run_up(bar_data, start_idx, end_idx)
     n_bars = end_idx - start_idx
     print(f"Profiling {n_bars:,} bars (year 2024)...")
 
-    _, runner = build_controller_and_runner(COMBO_B_STRATEGIES)
+    _, runner = build_controller_and_runner(COMBO_B_STRATEGIES, bar_data, start_date=target)
 
     profiler = cProfile.Profile()
     profiler.enable()

@@ -14,6 +14,7 @@ Includes multiple config profiles:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import time
 from typing import Optional
 
 
@@ -71,6 +72,11 @@ class ExitConfig:
 
     eod_exit_time_minute: int = 55
     """Minute component of the end-of-day forced exit."""
+
+    @property
+    def eod_exit_time(self) -> time:
+        """When positions are closed. No new ones are opened after that."""
+        return time(self.eod_exit_time_hour, self.eod_exit_time_minute)
 
 
 @dataclass

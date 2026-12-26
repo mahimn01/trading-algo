@@ -17,7 +17,7 @@ Decision process:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time
+from datetime import datetime
 from typing import Dict, Optional, Set
 
 import numpy as np
@@ -156,7 +156,7 @@ class Orchestrator:
         state.bars_seen += 1
 
         # Update day's metrics
-        if len(state.prices) == 1 or timestamp.time() <= time(9, 35):
+        if len(state.prices) == 1 or timestamp.date() != state.timestamps[-2].date():
             state.day_open = open_price
             state.day_high = high
             state.day_low = low
@@ -222,7 +222,7 @@ class Orchestrator:
         if self._quant_edge is not None:
             self._quant_edge.update(symbol, state)
             # Feed benchmark data to the HMM regime model (once per day)
-            if symbol == "SPY" and n_bars % 78 == 0:
+            if symbol == "SPY" and state.bars_seen % 78 == 0:
                 spy_prices = np.asarray(state.prices, dtype=np.float64)
                 self._quant_edge.update_regime(spy_prices)
 
@@ -250,6 +250,10 @@ class Orchestrator:
         # Check existing position
         if symbol in self.positions:
             return self._check_exit(symbol, timestamp, state)
+
+        # A position opened now could only be closed tomorrow.
+        if timestamp.time() >= self.cfg.exit.eod_exit_time:
+            return self._hold_signal(symbol, timestamp, price, "End of day")
 
         # Avoid immediate re-entries after exits.
         if symbol in self.last_exit_bar_index:
@@ -581,8 +585,7 @@ class Orchestrator:
                 reason = f"Target hit at ${take_profit:.2f} | P&L: {pnl_pct:+.2f}%"
 
         # End of day close
-        eod = time(ec.eod_exit_time_hour, ec.eod_exit_time_minute)
-        if timestamp.time() >= eod:
+        if timestamp.time() >= ec.eod_exit_time:
             action = "sell" if direction > 0 else "cover"
             pnl_pct = (price - entry_price) * direction / entry_price * 100
             reason = f"End of day close | P&L: {pnl_pct:+.2f}%"

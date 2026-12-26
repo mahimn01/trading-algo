@@ -147,6 +147,8 @@ def load_universe_data(
             if ts in ts_to_idx:
                 aligned[ts_to_idx[ts]] = ohlcv[i]
 
+        missing = np.isnan(aligned[:, 0])
+
         # Forward fill NaN values
         for col in range(5):
             mask = np.isnan(aligned[:, col])
@@ -155,6 +157,10 @@ def load_universe_data(
                 idx = np.where(~mask, np.arange(len(aligned)), 0)
                 np.maximum.accumulate(idx, out=idx)
                 aligned[:, col] = aligned[idx, col]
+
+        # Nothing was traded in a bar that was filled in, and its only price is the last close
+        aligned[missing, :3] = aligned[missing, 3:4]
+        aligned[missing, 4] = 0
 
         aligned_data[symbol] = aligned
 

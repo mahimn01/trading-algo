@@ -86,6 +86,64 @@ date and short SHA.
   `validation_reports/` always had this right.
 - The ten-year report says "NO EDGE" when the Sharpe ratio it compares with
   isn't above zero. It used to say "ACCEPTABLE" and "ROBUST".
+- When a strategy stops naming a stock, the stock is sold. The controller took
+  silence for "no change", and most strategies never say when they are done
+  with a stock, so it stayed until something else sold it. The Orchestrator,
+  the wheel and one crypto strategy say themselves when to sell
+  (`names_all_holdings = False`).
+- The controller adds up what several strategies want in one stock. Only the
+  last wish used to count, and when the Orchestrator sold a stock, the other
+  strategies' shares went with it. If one strategy wants a stock and another
+  one wants to sell it short, the difference is held. Before, the less
+  confident one was ignored. `conflict_resolution` sets this.
+- The maximum number of positions per strategy works. It used to do nothing.
+- The limit on all positions together only cuts what is being added, never
+  what is held and still wanted. It comes after the scaling for volatility,
+  which could go above it.
+- The controller no longer takes for granted that an account once had
+  $100,000. A smaller one looked as if it had lost the difference, and below
+  $60,000 it couldn't buy anything.
+- Pairs, momentum, cross-asset, flow pressure and reversal get one price a day
+  and decide once a day. They used to count every 5-minute bar as a day.
+- Momentum, cross-asset and flow pressure hand over the weights that their own
+  strategy ends up with. Momentum sold stocks its strategy still wanted, and
+  all three went past their strategy's own limits.
+- Cross-asset and pairs only trade the stocks they are given. They used to
+  trade the funds that are there for comparison as well.
+- Pairs compares the distance between two stocks with its past, worked out
+  with one ratio. It used to mix distances from different ratios. A pair that
+  was just closed doesn't open again in the same decision.
+- Strategies that only name their entries, such as the opening range, keep
+  naming a trade until its stop, its target or its time.
+- The overnight strategy pairs each close with the next day's open. It was off
+  by a day once its lists were full.
+- The Orchestrator's day starts with its first bar. It used to start with the
+  second one. It buys nothing from 15:55 on, because it sells everything then.
+  Its model of the market phase got no new prices after 468 bars, about six
+  days. Now it gets them for as long as the program runs.
+- In the stock backtester a decision happens when a bar ends
+  (`bar_minutes`), a newer order replaces a waiting one, and closing orders
+  are filled first. `start_date` works: earlier bars only warm the strategies
+  up. `end_date` did nothing and is gone. The equity is worked out on every
+  bar, also when nothing is held.
+- A purchase that is cut because the cash runs out pays the commission of the
+  shares it gets. It used to pay for the full order.
+- A bar that is missing and gets filled in has no volume, and its only price
+  is the last close. It used to be a copy of the bar before, so an order could
+  fill at an open that was older than the close it was based on.
+- In the ten-year report, SPY's total and its years cover the same time as
+  the account's. They used to go from close to close.
+- The ten-year report also shows what the result rests on. It has each
+  strategy alone, SPY's Sharpe ratio and largest drop, and what the same
+  share of the account would have made without any strategy, in equal parts
+  of the seven stocks or in SPY. It also says on how many days the prices stop
+  early, and that no part of it is a test on unseen data.
+- The comparison with NautilusTrader was repeated after these changes. On
+  Apple's daily prices from April 2016 to April 2026, without slippage, both
+  engines make the same 1,585 trades with momentum and the same 1,158 with
+  flow pressure. The two accounts never differ by more than 0.0001%.
+- The Sharpe ratios of the stock backtests subtract no interest, because cash
+  earns none there. They used to subtract 4.5% a year.
 - The tests run on GitHub on every push, with Python 3.11 and 3.13.
 
 ## 2026-10

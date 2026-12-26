@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """
-Quick diagnostic: runs a 2-year backtest (2024-2026) to verify baseline.
-Should take ~5-10 minutes instead of 20 hours.
-Expected baseline Sharpe: ~2.5 (from prior 2-year results)
+Quick diagnostic: runs three parts of the ten-year backtest (2022, 2023-2024, 2024-2026).
 """
 from __future__ import annotations
 
@@ -18,7 +16,7 @@ logging.basicConfig(level=logging.WARNING)
 
 from scripts.run_10yr_backtest import (
     load_bar_data, build_controller_and_runner, COMBO_B_STRATEGIES,
-    slice_bar_data, sharpe_from_daily, BarObject, RISK_FREE_RATE,
+    slice_with_run_up,
 )
 import numpy as np
 
@@ -60,9 +58,9 @@ def main():
             continue
 
         print(f"\n  Running {label} ({n_bars:,} bars)...", flush=True)
-        sliced = {sym: bars[start_idx:end_idx] for sym, bars in bar_data.items()}
+        sliced = slice_with_run_up(bar_data, start_idx, end_idx)
 
-        _, runner = build_controller_and_runner(COMBO_B_STRATEGIES)
+        _, runner = build_controller_and_runner(COMBO_B_STRATEGIES, bar_data, start_date=start_dt)
         t1 = time.time()
         result = runner.run(sliced)
         elapsed = time.time() - t1

@@ -29,6 +29,8 @@ class WheelStrategyAdapter(TradingStrategy):
     and translates trade events into StrategySignal objects.
     """
 
+    names_all_holdings = False
+
     def __init__(
         self,
         symbol: str,

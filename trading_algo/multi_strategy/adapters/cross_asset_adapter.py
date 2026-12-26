@@ -8,53 +8,53 @@ monitors multiple asset pairs across multiple timeframes, detects
 statistically significant divergences, and generates sized signals.
 
 The adapter feeds per-symbol close prices into the underlying
-CrossAssetDivergenceStrategy, builds numpy price arrays, and maps
-DivergenceSignal objects into per-symbol StrategySignals for the
-controller.  Symbols not present in the configured asset pairs are
+CrossAssetDivergenceStrategy, builds numpy price arrays, and hands the
+strategy's target weights to the controller, one StrategySignal per
+symbol.  Symbols not present in the configured asset pairs are
 silently accepted (their prices are stored and may serve as reference
 instruments for divergence calculations).
 """
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional
 
 import numpy as np
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.cross_asset_divergence import (
     CrossAssetDivergenceStrategy,
     DivergenceConfig,
+    DivergenceSignal,
 )
 
-logger = logging.getLogger(__name__)
-
-# Minimum bars before the strategy can activate.
+# Minimum days before the strategy can activate.
 _WARMUP_BARS = 60
 
 
-class CrossAssetDivergenceAdapter(TradingStrategy):
+class CrossAssetDivergenceAdapter(DailyAdapter):
     """
     Wraps CrossAssetDivergenceStrategy as a TradingStrategy.
 
-    Needs at least ~60 bars of price data for the configured asset pairs
+    Needs at least ~60 days of price data for the configured asset pairs
     before divergence z-scores can be computed reliably.  After warmup
-    it emits one signal per target symbol in each divergent pair.
+    it emits one signal per target symbol, which sums up all pairs that
+    have this target.
 
     The underlying strategy's ``update()`` method accepts a symbol and
-    close price; ``generate_signals()`` accepts a dict of symbol to
+    close price; ``get_target_weights()`` accepts a dict of symbol to
     numpy price arrays.  This adapter accumulates close-price histories
     and bridges the two APIs.
     """
 
     def __init__(self, config: Optional[DivergenceConfig] = None):
+        super().__init__()
         self._strategy = CrossAssetDivergenceStrategy(config)
         self._config = config or DivergenceConfig()
         self._state = StrategyState.WARMING_UP
@@ -76,21 +76,12 @@ class CrossAssetDivergenceAdapter(TradingStrategy):
     def state(self) -> StrategyState:
         return self._state
 
-    def update(
-        self,
-        symbol: str,
-        timestamp: datetime,
-        open_price: float,
-        high: float,
-        low: float,
-        close: float,
-        volume: float,
-    ) -> None:
-        # Feed the underlying strategy (it only needs symbol + close)
-        self._strategy.update(symbol, close)
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
+        # Feed the underlying strategy (it only needs symbol + price)
+        self._strategy.update(symbol, price)
 
-        # Keep our own history for generate_signals
-        self._price_history[symbol].append(close)
+        # Keep our own history for decide()
+        self._price_history[symbol].append(price)
         self._bars_per_symbol[symbol] += 1
 
         # Trim to bounded length
@@ -125,7 +116,7 @@ class CrossAssetDivergenceAdapter(TradingStrategy):
             if ready_pairs >= 1:
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -143,49 +134,30 @@ class CrossAssetDivergenceAdapter(TradingStrategy):
         if not prices:
             return []
 
-        # Generate divergence signals
-        try:
-            div_signals = self._strategy.generate_signals(prices)
-        except Exception:
-            logger.debug(
-                "Cross-asset divergence signal generation failed",
-                exc_info=True,
-            )
-            return []
+        by_symbol: Dict[str, List[DivergenceSignal]] = defaultdict(list)
+        for ds in self._strategy.generate_signals(prices):
+            by_symbol[ds.target_symbol].append(ds)
 
-        # Also compute target weights for exposure tracking
-        try:
-            self._last_weights = self._strategy.get_target_weights(prices)
-        except Exception:
-            self._last_weights = {}
+        # The strategy averages the pairs of a symbol and keeps to its limit
+        self._last_weights = {
+            symbol: weight
+            for symbol, weight in self._strategy.get_target_weights(prices).items()
+            if symbol in symbols
+        }
 
         signals: List[StrategySignal] = []
-        for ds in div_signals:
-            # Map continuous direction [-1, +1] to discrete
-            if ds.direction > 0:
-                direction = 1
-            elif ds.direction < 0:
-                direction = -1
-            else:
-                continue
-
+        for symbol, weight in self._last_weights.items():
+            causes = [ds for ds in by_symbol[symbol] if ds.direction * weight > 0]
             signals.append(
                 StrategySignal(
                     strategy_name=self.name,
-                    symbol=ds.target_symbol,
-                    direction=direction,
-                    target_weight=ds.position_size,
-                    confidence=ds.confidence,
-                    entry_price=float(prices[ds.target_symbol][-1])
-                    if ds.target_symbol in prices
-                    else None,
+                    symbol=symbol,
+                    direction=1 if weight > 0 else -1,
+                    target_weight=abs(weight),
+                    confidence=max(ds.confidence for ds in causes),
+                    entry_price=float(prices[symbol][-1]),
                     trade_type="cross_asset_divergence",
-                    metadata={
-                        "reference_symbol": ds.reference_symbol,
-                        "divergence_score": ds.divergence_score,
-                        "timeframe_agreement": ds.timeframe_agreement,
-                        "holding_period_est": ds.holding_period_est,
-                    },
+                    metadata={"reference_symbols": [ds.reference_symbol for ds in causes]},
                 )
             )
 
@@ -198,6 +170,7 @@ class CrossAssetDivergenceAdapter(TradingStrategy):
         return {}
 
     def reset(self) -> None:
+        super().reset()
         self._strategy.reset()
         self._price_history.clear()
         self._bars_per_symbol.clear()

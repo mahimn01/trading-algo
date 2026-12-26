@@ -1,9 +1,13 @@
 """
 Adapter wrapping the Opening Range Breakout strategy.
 
-The ORB strategy is time-windowed: it only operates during the first
-60-90 minutes of trading (9:30-10:30 AM ET). Outside this window it
-produces no signals.
+The ORB strategy is time-windowed: it only opens trades during the first
+60-90 minutes of trading (9:30-10:30 AM ET). A trade ends at its stop, at
+its target or at 15:55.
+
+The opening range is made of the first 15 bars, which is meant for 1-minute
+bars. With 5-minute bars it is complete at 10:45, after the window, so the
+strategy never trades.
 
 Enhanced with VWAP confirmation:
   - Don't go long if price is below VWAP (weak demand).
@@ -21,6 +25,7 @@ from collections import defaultdict, deque
 from datetime import datetime, time
 from typing import Dict, List, Optional
 
+from trading_algo.multi_strategy.adapters._trades import OpenTrades
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
@@ -46,6 +51,7 @@ class ORBStrategyAdapter(TradingStrategy):
     # Time window for ORB activity
     RANGE_END = time(10, 0)    # Opening range established by 10:00
     SIGNAL_END = time(10, 30)  # Stop generating new entries after 10:30
+    DAY_END = time(15, 55)     # Close everything
 
     def __init__(self, config: Optional[ORBConfig] = None, vwap_filter: bool = True):
         self._orb = OpeningRangeBreakout(config)
@@ -53,6 +59,7 @@ class ORBStrategyAdapter(TradingStrategy):
         self._state = StrategyState.WARMING_UP
         self._bars_seen = 0
         self._vwap_filter = vwap_filter
+        self._open_trades = OpenTrades()
 
         # Track bar counts per symbol per day for opening range detection
         self._daily_bar_counts: Dict[str, int] = defaultdict(int)
@@ -123,12 +130,12 @@ class ORBStrategyAdapter(TradingStrategy):
         if self._state != StrategyState.ACTIVE:
             return []
 
-        # Only generate signals during the ORB window
+        self._open_trades.close_finished(self._current_prices, timestamp)
+
+        # Only open trades during the ORB window
         current_time = timestamp.time()
         if current_time < self.RANGE_END or current_time > self.SIGNAL_END:
-            return []
-
-        signals: List[StrategySignal] = []
+            return self._open_trades.signals()
 
         for symbol in symbols:
             price = self._current_prices.get(symbol)
@@ -169,7 +176,7 @@ class ORBStrategyAdapter(TradingStrategy):
                         logger.debug("ORB short %s blocked: price %.2f > VWAP %.2f", symbol, price, vwap)
                         continue
 
-                signals.append(StrategySignal(
+                trade = StrategySignal(
                     strategy_name=self.name,
                     symbol=symbol,
                     direction=direction,
@@ -185,9 +192,12 @@ class ORBStrategyAdapter(TradingStrategy):
                         "range_size": range_size,
                         "vwap": vwap,
                     },
+                )
+                self._open_trades.open(trade, until=datetime.combine(
+                    timestamp, self.DAY_END, timestamp.tzinfo,
                 ))
 
-        return signals
+        return self._open_trades.signals()
 
     def _get_vwap(self, symbol: str) -> Optional[float]:
         """Compute current intraday VWAP for a symbol."""
@@ -197,8 +207,7 @@ class ORBStrategyAdapter(TradingStrategy):
         return self._vwap_cum_pv[symbol] / cum_vol
 
     def get_current_exposure(self) -> float:
-        n_positions = len(self._orb.positions) if hasattr(self._orb, "positions") else 0
-        return n_positions * self._config.position_size
+        return len(self._open_trades.signals()) * self._config.position_size
 
     def get_performance_stats(self) -> Dict[str, float]:
         try:
@@ -208,6 +217,7 @@ class ORBStrategyAdapter(TradingStrategy):
 
     def reset(self) -> None:
         self._orb = OpeningRangeBreakout(self._config)
+        self._open_trades.clear()
         self._state = StrategyState.WARMING_UP
         self._bars_seen = 0
         self._daily_bar_counts.clear()

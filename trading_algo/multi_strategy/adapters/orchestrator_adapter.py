@@ -31,6 +31,8 @@ class OrchestratorStrategyAdapter(TradingStrategy):
     translate its buy/sell/hold signals into StrategySignal objects.
     """
 
+    names_all_holdings = False
+
     def __init__(self, config: Optional[OrchestratorConfig] = None):
         self._orchestrator = create_orchestrator(config)
         self._state = StrategyState.WARMING_UP

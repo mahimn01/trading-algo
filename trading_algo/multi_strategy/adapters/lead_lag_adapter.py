@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
@@ -43,12 +43,11 @@ class LeadLagAdapter(TradingStrategy):
     controller.
 
     Needs at least ``config.warmup`` bars (default 100) per symbol
-    before producing signals.  After warmup, it emits one signal per
-    active lead-lag pair that triggers.
+    before producing signals.  After warmup, it names every open trade,
+    from the bar that opens it to the one that closes it.
 
-    The underlying strategy manages its own position tracking and exit
-    logic.  This adapter is responsible only for data feeding and signal
-    format translation.
+    The underlying strategy manages its own exit logic.  This adapter is
+    responsible only for data feeding and signal format translation.
     """
 
     def __init__(self, config: Optional[LeadLagConfig] = None) -> None:
@@ -61,6 +60,10 @@ class LeadLagAdapter(TradingStrategy):
 
         # Cache the latest close prices for entry_price metadata
         self._current_prices: Dict[str, float] = {}
+
+        # (leader, follower) -> signal of the open trade.  Two leaders can
+        # have a trade in the same follower.
+        self._open_trades: Dict[Tuple[str, str], StrategySignal] = {}
 
     # -- Protocol implementation ----------------------------------------
 
@@ -124,7 +127,7 @@ class LeadLagAdapter(TradingStrategy):
         symbols: List[str],
         timestamp: datetime,
     ) -> List[StrategySignal]:
-        """Generate signals by delegating to the inner strategy.
+        """Name every open trade of the inner strategy.
 
         Translates raw signal dicts from LeadLagArbitrage into
         StrategySignal objects that the controller can consume.
@@ -135,59 +138,39 @@ class LeadLagAdapter(TradingStrategy):
 
         Returns:
             List of StrategySignal objects.  Empty list if still
-            warming up or if no pairs triggered.
+            warming up or if no trade is open.
         """
         if self._state != StrategyState.ACTIVE:
             return []
 
-        # Generate raw signals from the inner strategy
-        try:
-            raw_signals = self._strategy.generate_signals(symbols, timestamp)
-        except Exception:
-            logger.debug(
-                "Lead-lag signal generation failed", exc_info=True,
-            )
-            return []
-
         # Map raw dicts to StrategySignal objects
-        signals: List[StrategySignal] = []
-        for raw in raw_signals:
-            direction = raw.get("direction", 0)
-            symbol = raw.get("symbol", "")
-            confidence = raw.get("confidence", 0.0)
-            weight = raw.get("weight", self._config.per_pair_weight)
-            metadata = raw.get("metadata", {})
+        for raw in self._strategy.generate_signals(symbols, timestamp):
+            symbol = raw["symbol"]
+            metadata = raw["metadata"]
+            pair = (metadata["leader"], symbol)
 
-            # Determine trade type from the metadata action field
-            action = metadata.get("action", "entry")
-            if action == "exit":
-                trade_type = "lead_lag_exit"
+            if metadata["action"] == "exit":
+                self._open_trades.pop(pair, None)
+                continue
+
+            # Classify by correlation sign
+            if metadata["expected_sign"] < 0 or metadata["corr"] < 0:
+                trade_type = "lead_lag_mean_reversion"
             else:
-                # Classify by correlation sign
-                corr = metadata.get("corr", 0.0)
-                expected_sign = metadata.get("expected_sign", 1)
-                if expected_sign < 0 or corr < 0:
-                    trade_type = "lead_lag_mean_reversion"
-                else:
-                    trade_type = "lead_lag_continuation"
+                trade_type = "lead_lag_continuation"
 
-            # Get entry price from current prices
-            entry_price = self._current_prices.get(symbol)
-
-            signals.append(
-                StrategySignal(
-                    strategy_name=self.name,
-                    symbol=symbol,
-                    direction=direction,
-                    target_weight=weight,
-                    confidence=confidence,
-                    entry_price=entry_price,
-                    trade_type=trade_type,
-                    metadata=metadata,
-                )
+            self._open_trades[pair] = StrategySignal(
+                strategy_name=self.name,
+                symbol=symbol,
+                direction=raw["direction"],
+                target_weight=raw["weight"],
+                confidence=raw["confidence"],
+                entry_price=self._current_prices.get(symbol),
+                trade_type=trade_type,
+                metadata=metadata,
             )
 
-        return signals
+        return list(self._open_trades.values())
 
     def get_current_exposure(self) -> float:
         """Return gross exposure based on active trade count.
@@ -207,6 +190,7 @@ class LeadLagAdapter(TradingStrategy):
     def reset(self) -> None:
         """Reset all internal state for a new session or backtest run."""
         self._strategy.reset()
+        self._open_trades.clear()
         self._bars_per_symbol.clear()
         self._current_prices.clear()
         self._state = StrategyState.WARMING_UP

@@ -251,6 +251,8 @@ def backtest_multi_strategy_volatile(
     bt_config = MultiStrategyBacktestConfig(
         initial_capital=100_000,
         symbols=symbols,
+        bar_minutes=5,
+        signal_interval_bars=1,  # ask the strategies every five minutes
     )
     runner = MultiStrategyBacktestRunner(controller, bt_config)
 

@@ -164,18 +164,17 @@ class OvernightReturnsStrategy:
             if price is None or price < self.config.min_price:
                 continue
 
-            # Need at least lookback_days of paired close/open data
-            n_pairs = min(len(closes), len(opens) - 1) if len(opens) > 1 else 0
-            # opens[i+1] is the open after closes[i]
+            # The last open is today's and the last close is the one before it,
+            # so both lists are paired from their ends
+            n_pairs = min(len(closes), len(opens), self.config.lookback_days)
             if n_pairs < 5:
                 continue
 
-            overnight_returns = []
-            for i in range(max(0, len(closes) - self.config.lookback_days), len(closes)):
-                open_idx = i + 1
-                if open_idx < len(opens) and closes[i] > 0:
-                    on_ret = (opens[open_idx] - closes[i]) / closes[i]
-                    overnight_returns.append(on_ret)
+            overnight_returns = [
+                (next_open - last_close) / last_close
+                for last_close, next_open in zip(closes[-n_pairs:], opens[-n_pairs:])
+                if last_close > 0
+            ]
 
             if len(overnight_returns) < 5:
                 continue

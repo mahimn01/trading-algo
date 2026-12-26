@@ -229,6 +229,8 @@ def build_controller_and_runner(
     bt_cfg = MultiStrategyBacktestConfig(
         initial_capital=INITIAL_CAPITAL,
         symbols=SYMBOLS,
+        bar_minutes=5,
+        signal_interval_bars=1,  # ask the strategies every five minutes
     )
     runner = MultiStrategyBacktestRunner(controller, bt_cfg)
     return controller, runner
@@ -253,8 +255,8 @@ class WFWindowResult:
     ratio: float  # OOS / IS (>0.5 acceptable)
 
 
-def _sharpe_from_daily(daily_returns: List[float], risk_free_rate: float = 0.045) -> float:
-    """Annualised Sharpe (excess over risk-free rate)."""
+def _sharpe_from_daily(daily_returns: List[float], risk_free_rate: float = 0.0) -> float:
+    """Annualised Sharpe ratio. Cash earns nothing in these runs, so no interest is subtracted."""
     arr = np.array(daily_returns)
     if len(arr) < 2:
         return 0.0

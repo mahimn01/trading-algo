@@ -6,8 +6,8 @@ It ranks assets by momentum, filters by trend (price > 200 MA),
 sizes positions with inverse-volatility weighting, and targets
 150% gross exposure.
 
-The adapter maps MomentumSignal dicts into per-symbol
-StrategySignals for the controller.
+The adapter hands the strategy's target weights to the controller,
+one StrategySignal per symbol.
 """
 
 from __future__ import annotations
@@ -19,30 +19,30 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.pure_momentum import (
     PureMomentumStrategy,
     MomentumConfig,
-    TrendState,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class MomentumStrategyAdapter(TradingStrategy):
+class MomentumStrategyAdapter(DailyAdapter):
     """
     Wraps PureMomentumStrategy as a TradingStrategy.
 
-    Needs at least ``trend_ma`` bars (default 200) before
+    Needs at least ``trend_ma`` days (default 200) before
     producing signals.  After warmup, it emits one signal per
     symbol with positive momentum above threshold.
     """
 
     def __init__(self, config: Optional[MomentumConfig] = None):
+        super().__init__()
         self._momentum = PureMomentumStrategy(config)
         self._config = config or MomentumConfig()
         self._state = StrategyState.WARMING_UP
@@ -61,21 +61,12 @@ class MomentumStrategyAdapter(TradingStrategy):
     def state(self) -> StrategyState:
         return self._state
 
-    def update(
-        self,
-        symbol: str,
-        timestamp: datetime,
-        open_price: float,
-        high: float,
-        low: float,
-        close: float,
-        volume: float,
-    ) -> None:
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
         # Feed the underlying strategy
-        self._momentum.update(symbol, close)
+        self._momentum.update(symbol, price)
 
-        # Keep our own history for generate_signals
-        self._price_history[symbol].append(close)
+        # Keep our own history for decide()
+        self._price_history[symbol].append(price)
         self._bars_per_symbol[symbol] += 1
 
         # Trim to bounded length
@@ -92,7 +83,7 @@ class MomentumStrategyAdapter(TradingStrategy):
             if ready >= 1:
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -110,41 +101,19 @@ class MomentumStrategyAdapter(TradingStrategy):
         if not prices:
             return []
 
-        # Generate momentum signals
-        mom_signals = self._momentum.generate_signals(
-            symbols=list(prices.keys()),
-            prices=prices,
-        )
+        # The weights keep to the strategy's limit for all positions together
+        mom_signals = self._momentum.generate_signals(list(prices), prices)
+        weights = self._momentum.get_target_weights(list(prices), prices)
 
         signals: List[StrategySignal] = []
-        for symbol, ms in mom_signals.items():
-            if ms.position_size == 0:
-                continue  # No position for this symbol
-
-            # Determine direction from position_size sign
-            if ms.position_size < 0:
-                # Short signal
-                direction = -1
-                target_weight = abs(ms.position_size)
-            else:
-                # Long signal — use trend for direction
-                if ms.trend in (TrendState.STRONG_UP, TrendState.UP):
-                    direction = 1
-                elif ms.trend in (TrendState.STRONG_DOWN, TrendState.DOWN):
-                    direction = -1
-                else:
-                    continue  # NEUTRAL => skip
-                target_weight = ms.position_size
-
-            # Confidence from momentum score magnitude
-            confidence = min(1.0, abs(ms.momentum_score))
-
+        for symbol, weight in weights.items():
+            ms = mom_signals[symbol]
             signals.append(StrategySignal(
                 strategy_name=self.name,
                 symbol=symbol,
-                direction=direction,
-                target_weight=target_weight,
-                confidence=confidence,
+                direction=1 if weight > 0 else -1,
+                target_weight=abs(weight),
+                confidence=min(1.0, abs(ms.momentum_score)),
                 entry_price=ms.entry_price,
                 trade_type="momentum",
                 metadata={
@@ -170,6 +139,7 @@ class MomentumStrategyAdapter(TradingStrategy):
         return {}
 
     def reset(self) -> None:
+        super().reset()
         self._momentum.reset()
         self._price_history.clear()
         self._bars_per_symbol.clear()

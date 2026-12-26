@@ -6,8 +6,9 @@ portfolio with centralized risk management and capital allocation.
 
 Responsibilities:
     1. Feed market data to all registered strategies
-    2. Collect signals from every active strategy each bar
-    3. Resolve conflicts (e.g. two strategies disagree on same symbol)
+    2. Keep a list of what every strategy wants to hold
+    3. Add these wishes up to one target per symbol, so that no strategy
+       sells what another one wants to keep
     4. Apply portfolio-level risk limits via the quant_core RiskController
     5. Produce a final list of StrategySignals the execution layer can act on
 
@@ -20,8 +21,8 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -32,6 +33,9 @@ from trading_algo.multi_strategy.protocol import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Two target weights this close are the same one
+_SAME_WEIGHT = 1e-9
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -77,7 +81,8 @@ class ControllerConfig:
     """Maximum gross exposure as fraction of equity."""
 
     max_net_exposure: float = 0.80
-    """Maximum net (long - short) exposure as fraction of equity."""
+    """Maximum net (long - short) exposure as fraction of equity.
+    Not enforced yet."""
 
     max_single_symbol_weight: float = 0.20
     """Maximum total weight in any one symbol across all strategies."""
@@ -86,14 +91,15 @@ class ControllerConfig:
     """Maximum total concurrent positions across all strategies."""
 
     # ── Conflict resolution ─────────────────────────────────────────────
-    conflict_resolution: str = "weighted_confidence"
+    conflict_resolution: str = "net"
     """How to resolve conflicting signals on the same symbol.
 
     Options:
+        - 'net': Longs minus shorts, as if every strategy held its own
+          position.  Default.
         - 'weighted_confidence': Pick direction with highest
-          (confidence * allocation_weight).  Default.
+          (confidence * allocation_weight).
         - 'veto': Any short signal blocks a long (conservative).
-        - 'net': Sum directional weights and go with the net direction.
     """
 
     # ── Regime-adaptive allocation (Phase 5) ───────────────────────────
@@ -169,15 +175,22 @@ class MultiStrategyController:
 
         # Portfolio state
         self._equity: float = 100_000.0
-        self._peak_equity: float = 100_000.0
+        self._peak_equity: float = 0.0  # until it hears the account's first value
         self._current_positions: Dict[str, float] = {}  # symbol -> net weight
         self._daily_pnl: float = 0.0
         self._halted: bool = False
         self._dd_warned_today: bool = False
         self._daily_loss_warned_today: bool = False
 
-        # Per-strategy position tracking
-        self._strategy_positions: Dict[str, Dict[str, float]] = defaultdict(dict)
+        # What every strategy wants to hold: strategy -> symbol -> its signals
+        self._wanted: Dict[str, Dict[str, List[StrategySignal]]] = defaultdict(dict)
+        # symbol -> the target behind the last signal that went out for it
+        self._sent: Dict[str, StrategySignal] = {}
+        self._last_day: Optional[date] = None
+        # The strategies whose last answer was an error
+        self.undecided: List[str] = []
+        # The symbols that should be held, before the limits for the whole account keep a signal back
+        self.asked_for: Set[str] = set()
 
         # Returns history for risk controller
         self._returns: List[float] = []
@@ -217,7 +230,7 @@ class MultiStrategyController:
     def unregister(self, name: str) -> None:
         """Remove a strategy from the controller."""
         self._strategies.pop(name, None)
-        self._strategy_positions.pop(name, None)
+        self._wanted.pop(name, None)
 
     @property
     def strategies(self) -> Dict[str, TradingStrategy]:
@@ -279,12 +292,17 @@ class MultiStrategyController:
         """
         Run the full signal generation pipeline.
 
-        1. Collect raw signals from all active strategies.
-        2. Scale weights by allocation.
-        3. Resolve conflicts.
-        4. Apply portfolio-level limits.
-        5. Apply risk checks.
-        6. Apply vol management (Moreira & Muir 2017).
+        1. Ask all active strategies what they want to hold.
+        2. Scale the wishes by allocation and vol management
+           (Moreira & Muir 2017).
+        3. Resolve conflicts, which leaves one target per symbol, and cap it.
+        4. Keep what has changed since the last signals.  The first call of
+           a day sends everything again, because prices have moved.
+        5. Apply portfolio-level limits.
+        6. Apply risk checks.
+
+        A symbol that no strategy wants any more gets an exit signal.  A
+        symbol without a signal stays as it is.
 
         Returns:
             List of risk-checked, conflict-resolved StrategySignals
@@ -294,60 +312,124 @@ class MultiStrategyController:
             self._equity = equity
             self._peak_equity = max(self._peak_equity, equity)
 
-        # Daily loss circuit breaker
-        if self._halted:
-            return []
-
-        # Step 1 — collect raw signals
-        raw_signals = self._collect_signals(symbols, timestamp)
-        if not raw_signals:
-            return []
+        # Step 1 — ask the strategies
+        exits = self._ask_strategies(symbols, timestamp)
+        wanted = [
+            sig
+            for by_symbol in self._wanted.values()
+            for sigs in by_symbol.values()
+            for sig in sigs
+        ]
 
         # Step 1.5 — entropy filter (scale entries by market predictability)
-        filtered = self._apply_entropy_filter(raw_signals)
+        filtered = self._apply_entropy_filter(wanted)
 
-        # Step 2 — scale by allocation weight
-        scaled = self._apply_allocation_weights(filtered)
+        # Step 2 — scale by allocation weight and volatility
+        scaled = self._apply_vol_management(self._apply_allocation_weights(filtered))
 
         # Step 3 — resolve conflicts (same symbol, different strategies)
-        resolved = self._resolve_conflicts(scaled)
+        cap = self.config.max_single_symbol_weight
+        targets = {
+            sig.symbol: replace(sig, target_weight=min(sig.target_weight, cap))
+            for sig in self._resolve_conflicts(scaled)
+        }
+        self.asked_for = set(targets)
 
-        # Step 4 — enforce portfolio-level limits
-        limited = self._apply_portfolio_limits(resolved)
+        # Step 4 — keep what is new
+        is_new_day = timestamp.date() != self._last_day
+        self._last_day = timestamp.date()
+        changed = self._keep_changes(targets, exits, send_all=is_new_day)
 
-        # Step 5 — risk checks
-        risk_checked = self._apply_risk_checks(limited)
+        # Step 5 — enforce portfolio-level limits
+        limited = self._apply_portfolio_limits(changed)
 
-        # Step 6 — vol management
-        final = self._apply_vol_management(risk_checked)
+        # Step 6 — risk checks
+        final = self._apply_risk_checks(limited)
+
+        # Note what the limits let through.  The next call tries the rest again.
+        granted = {sig.symbol: sig for sig in limited}
+        for sig in final:
+            if sig.is_exit:
+                self._sent.pop(sig.symbol, None)
+            else:
+                self._sent[sig.symbol] = granted[sig.symbol]
 
         return final
 
-    # ── Step 1: Collect ─────────────────────────────────────────────────
+    # ── Step 1: Ask ─────────────────────────────────────────────────────
 
-    def _collect_signals(
+    def _ask_strategies(
         self,
         symbols: List[str],
         timestamp: datetime,
     ) -> List[StrategySignal]:
-        """Gather signals from all active strategies."""
-        all_signals: List[StrategySignal] = []
+        """
+        Note what every active strategy wants to hold.
+
+        A strategy only changes its own wishes.  Returns the exit signals,
+        which count for symbols that nobody else wants.
+        """
+        exits: List[StrategySignal] = []
+        self.undecided = []
 
         for strategy in self.active_strategies:
-            alloc = self._get_allocation(strategy.name)
+            try:
+                signals = strategy.generate_signals(symbols, timestamp)
+            except Exception:
+                logger.exception(
+                    "%s could not decide, so what it holds stays", strategy.name
+                )
+                self.undecided.append(strategy.name)
+                continue
 
-            # Check per-strategy position limit
-            current_count = len(self._strategy_positions.get(strategy.name, {}))
-            if current_count >= alloc.max_positions:
-                # Only allow exit signals
-                sigs = strategy.generate_signals(symbols, timestamp)
-                sigs = [s for s in sigs if s.is_exit]
-            else:
-                sigs = strategy.generate_signals(symbols, timestamp)
+            by_symbol: Dict[str, List[StrategySignal]] = defaultdict(list)
+            for sig in signals:
+                by_symbol[sig.symbol].append(sig)
 
-            all_signals.extend(sigs)
+            wanted = {} if strategy.names_all_holdings else dict(self._wanted[strategy.name])
+            for symbol, sigs in by_symbol.items():
+                entries = [s for s in sigs if s.is_entry]
+                if entries:
+                    wanted[symbol] = entries
+                else:
+                    wanted.pop(symbol, None)
+                    exits.append(sigs[0])
 
-        return all_signals
+            self._wanted[strategy.name] = self._within_max_positions(strategy.name, wanted)
+
+        return exits
+
+    def _within_max_positions(
+        self,
+        strategy_name: str,
+        wanted: Dict[str, List[StrategySignal]],
+    ) -> Dict[str, List[StrategySignal]]:
+        """
+        Enforce a strategy's own position limit.
+
+        What it already holds stays, and the most confident new symbols
+        come in.  The two legs of a pair come in together or not at all.
+        """
+        limit = self._get_allocation(strategy_name).max_positions
+        if len(wanted) <= limit:
+            return wanted
+
+        held = self._wanted[strategy_name]
+        groups: Dict[str, List[StrategySignal]] = defaultdict(list)
+        for sigs in wanted.values():
+            for sig in sigs:
+                groups[sig.metadata.get("pair", sig.symbol)].append(sig)
+
+        kept: Dict[str, List[StrategySignal]] = defaultdict(list)
+        for group in sorted(
+            groups.values(),
+            key=lambda g: (all(s.symbol in held for s in g), max(s.confidence for s in g)),
+            reverse=True,
+        ):
+            if len(kept.keys() | {s.symbol for s in group}) <= limit:
+                for sig in group:
+                    kept[sig.symbol].append(sig)
+        return dict(kept)
 
     # ── Step 1.5: Entropy filter ───────────────────────────────────────
 
@@ -523,17 +605,7 @@ class MultiStrategyController:
 
         resolved: List[StrategySignal] = []
 
-        for symbol, sigs in by_symbol.items():
-            # Separate exit and entry signals
-            exits = [s for s in sigs if s.is_exit]
-            entries = [s for s in sigs if s.is_entry]
-
-            # Always include exit signals (they don't conflict)
-            resolved.extend(exits)
-
-            if not entries:
-                continue
-
+        for symbol, entries in by_symbol.items():
             # Check for directional conflict
             longs = [s for s in entries if s.direction > 0]
             shorts = [s for s in entries if s.direction < 0]
@@ -564,18 +636,17 @@ class MultiStrategyController:
                 "Conflict on %s: short veto blocks %d longs",
                 symbol, len(longs),
             )
-            return shorts  # Only shorts survive
+            return self._merge_same_direction(shorts)  # Only shorts survive
 
         elif method == "net":
-            # Sum directional weights
-            long_weight = sum(s.target_weight * s.confidence for s in longs)
-            short_weight = sum(s.target_weight * s.confidence for s in shorts)
-            if long_weight >= short_weight:
-                return self._merge_same_direction(longs)
-            else:
-                return self._merge_same_direction(shorts)
+            # Longs minus shorts. If they cancel out, nothing is held.
+            net = sum(s.target_weight for s in longs) - sum(s.target_weight for s in shorts)
+            if abs(net) < _SAME_WEIGHT:
+                return []
+            larger = self._merge_same_direction(longs if net > 0 else shorts)[0]
+            return [replace(larger, target_weight=abs(net))]
 
-        else:  # weighted_confidence (default)
+        else:  # weighted_confidence
             long_score = sum(
                 s.target_weight * s.confidence for s in longs
             )
@@ -644,14 +715,48 @@ class MultiStrategyController:
             },
         )]
 
-    # ── Step 4: Portfolio limits ────────────────────────────────────────
+    # ── Step 4: Changes ─────────────────────────────────────────────────
+
+    def _keep_changes(
+        self,
+        targets: Dict[str, StrategySignal],
+        exits: List[StrategySignal],
+        send_all: bool,
+    ) -> List[StrategySignal]:
+        """
+        Compare the targets with the last signals that went out.
+
+        Without this every small price move would be traded on every bar.
+        A symbol that has lost its last target gets an exit signal, with
+        the strategy's own words if it gave any.
+        """
+        leaving = {
+            symbol: replace(
+                last, direction=0, target_weight=0.0, stop_loss=None,
+                take_profit=None, entry_price=None, trade_type="exit",
+            )
+            for symbol, last in self._sent.items()
+            if symbol not in targets
+        }
+        leaving.update({s.symbol: s for s in exits if s.symbol not in targets})
+
+        def weight(sig: Optional[StrategySignal]) -> float:
+            return sig.direction * sig.target_weight if sig else 0.0
+
+        changed = [
+            sig for symbol, sig in targets.items()
+            if send_all or abs(weight(sig) - weight(self._sent.get(symbol))) >= _SAME_WEIGHT
+        ]
+        return list(leaving.values()) + changed
+
+    # ── Step 5: Portfolio limits ────────────────────────────────────────
 
     def _apply_portfolio_limits(
         self,
         signals: List[StrategySignal],
     ) -> List[StrategySignal]:
         """
-        Enforce portfolio-wide exposure and concentration limits.
+        Enforce the limits on the number of positions and on their total.
 
         A target_weight is the size the symbol should end up with. It replaces
         what is held in that symbol, so the limits must not add the two up.
@@ -661,35 +766,52 @@ class MultiStrategyController:
         leaving = {s.symbol for s in exit_signals}
         held = {sym: w for sym, w in self._current_positions.items() if sym not in leaving}
 
-        # Cap single-symbol weight
-        cap = self.config.max_single_symbol_weight
-        capped = [replace(s, target_weight=min(s.target_weight, cap)) for s in entry_signals]
-
         # Check total position count
-        new = [s for s in capped if s.symbol not in held]
+        new = [s for s in entry_signals if s.symbol not in held]
         max_new = max(0, self.config.max_portfolio_positions - len(held))
         if len(new) > max_new:
             # Keep highest-confidence signals
             new = sorted(new, key=lambda s: s.confidence, reverse=True)[:max_new]
-            capped = [s for s in capped if s.symbol in held] + new
+            entry_signals = [s for s in entry_signals if s.symbol in held] + new
 
-        # Check gross exposure
-        resized = {s.symbol for s in capped}
-        other_gross = sum(abs(w) for sym, w in held.items() if sym not in resized)
-        new_gross = sum(s.target_weight for s in capped)
+        # Check gross exposure.  Only what is added to a position needs room,
+        # so nothing that is still wanted has to be sold.
+        kept = {
+            s.symbol: min(s.target_weight, max(0.0, s.direction * held.get(s.symbol, 0.0)))
+            for s in entry_signals
+        }
+        added = {s.symbol: s.target_weight - kept[s.symbol] for s in entry_signals}
+        others = sum(abs(w) for sym, w in held.items() if sym not in kept)
+        room = max(0.0, self.config.max_gross_exposure - others - sum(kept.values()))
 
-        if other_gross + new_gross > self.config.max_gross_exposure:
-            scale = max(0.0, (self.config.max_gross_exposure - other_gross) / new_gross) if new_gross > 0 else 0.0
-            capped = [
-                replace(s, target_weight=s.target_weight * scale)
-                for s in capped
-                # Drop negligible signals, but never one that shrinks a position
-                if s.symbol in held or s.target_weight * scale > 0.001
+        if sum(added.values()) > room:
+            scale = room / sum(added.values())
+            entry_signals = [
+                replace(s, target_weight=kept[s.symbol] + added[s.symbol] * scale)
+                for s in entry_signals
+                # Drop negligible additions, but never what shrinks or turns a position
+                if added[s.symbol] * scale > 0.001
+                or added[s.symbol] == 0
+                or s.direction * held.get(s.symbol, 0.0) < 0
             ]
 
-        return exit_signals + capped
+        return exit_signals + entry_signals
 
-    # ── Step 5: Risk checks ─────────────────────────────────────────────
+    # ── Step 6: Risk checks ─────────────────────────────────────────────
+
+    def _only_closing(self, signals: List[StrategySignal]) -> List[StrategySignal]:
+        """
+        What may still go out while nothing may be bought: exits and
+        smaller positions.  A position that should turn round is closed.
+        """
+        closing: List[StrategySignal] = []
+        for sig in signals:
+            held = self._current_positions.get(sig.symbol, 0.0)
+            if sig.is_exit or (sig.direction * held > 0 and sig.target_weight <= abs(held)):
+                closing.append(sig)
+            elif sig.direction * held < 0:
+                closing.append(replace(sig, direction=0, target_weight=0.0))
+        return closing
 
     def _apply_risk_checks(
         self,
@@ -702,6 +824,10 @@ class MultiStrategyController:
         The full quant_core RiskController can be plugged in externally
         via the ``risk_evaluate()`` method.
         """
+        # Daily loss circuit breaker
+        if self._halted:
+            return self._only_closing(signals)
+
         if not self.config.enable_risk_controller:
             return signals
 
@@ -715,7 +841,7 @@ class MultiStrategyController:
                         dd * 100,
                     )
                     self._dd_warned_today = True
-                return [s for s in signals if s.is_exit]
+                return self._only_closing(signals)
 
             # Scale down near drawdown limit
             if dd >= self.config.max_drawdown * 0.75:
@@ -745,11 +871,11 @@ class MultiStrategyController:
                 )
                 self._daily_loss_warned_today = True
             self._halted = True
-            return [s for s in signals if s.is_exit]
+            return self._only_closing(signals)
 
         return signals
 
-    # ── Step 6: Volatility management ──────────────────────────────────
+    # ── Step 2: Volatility management ──────────────────────────────────
 
     def _apply_vol_management(
         self,
@@ -900,7 +1026,9 @@ class MultiStrategyController:
         for strategy in self._strategies.values():
             strategy.reset()
         self._current_positions.clear()
-        self._strategy_positions.clear()
+        self._wanted.clear()
+        self._sent.clear()
+        self._last_day = None
         self._returns.clear()
         self._daily_pnl = 0.0
         self._halted = False

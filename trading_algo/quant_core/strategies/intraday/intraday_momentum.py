@@ -161,7 +161,7 @@ class IntradayMomentumStrategy:
         current_time = timestamp.time()
 
         # Only generate signals during the entry window
-        if current_time < self.config.entry_time or current_time > self.config.exit_time:
+        if not self.config.entry_time <= current_time < self.config.exit_time:
             return []
 
         signals: List[IntradayMomSignal] = []

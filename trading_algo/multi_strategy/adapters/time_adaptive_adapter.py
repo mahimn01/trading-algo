@@ -38,8 +38,8 @@ class TimeAdaptiveAdapter(TradingStrategy):
     Wraps IntradayTimeAdaptive as a TradingStrategy.
 
     Needs at least ``config.warmup`` bars (default 20) before
-    producing signals.  After warmup, it emits signals based on
-    time-of-day sub-strategy selection.
+    producing signals.  After warmup, it names every open trade, from
+    the bar that opens it to the one that closes it.
     """
 
     def __init__(self, config: Optional[TimeAdaptiveConfig] = None):
@@ -51,6 +51,9 @@ class TimeAdaptiveAdapter(TradingStrategy):
         self._price_history: Dict[str, List[float]] = defaultdict(list)
         self._volume_history: Dict[str, List[float]] = defaultdict(list)
         self._bars_per_symbol: Dict[str, int] = defaultdict(int)
+
+        # symbol -> signal that opened the latest trade
+        self._opened: Dict[str, StrategySignal] = {}
 
     # ── Protocol implementation ────────────────────────────────────────
 
@@ -117,18 +120,16 @@ class TimeAdaptiveAdapter(TradingStrategy):
             if self._bars_per_symbol.get(s, 0) >= self._config.warmup
         ]
 
-        if not eligible:
-            return []
-
         # Generate time-adaptive signals
         ta_signals = self._strategy.generate_signals(
             symbols=eligible,
             timestamp=timestamp,
         )
 
-        signals: List[StrategySignal] = []
         for ts in ta_signals:
-            signals.append(StrategySignal(
+            if ts.direction == 0:
+                continue
+            self._opened[ts.symbol] = StrategySignal(
                 strategy_name=self.name,
                 symbol=ts.symbol,
                 direction=ts.direction,
@@ -141,9 +142,12 @@ class TimeAdaptiveAdapter(TradingStrategy):
                 metadata={
                     "time_window": ts.time_window,
                 },
-            ))
+            )
 
-        return signals
+        return [
+            trade for symbol, trade in self._opened.items()
+            if self._strategy._state[symbol].active_direction != 0
+        ]
 
     def get_current_exposure(self) -> float:
         # Intraday strategy: positions are short-lived
@@ -162,4 +166,5 @@ class TimeAdaptiveAdapter(TradingStrategy):
         self._price_history.clear()
         self._volume_history.clear()
         self._bars_per_symbol.clear()
+        self._opened.clear()
         self._state = StrategyState.WARMING_UP

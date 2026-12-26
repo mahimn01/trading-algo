@@ -62,20 +62,22 @@ class OvernightReturnsAdapter(TradingStrategy):
         close: float,
         volume: float,
     ) -> None:
-        self._strategy.update(symbol, timestamp, open_price, close, volume)
-        self._current_prices[symbol] = close
-        self._bars_seen += 1
-
-        # Track day transitions for EOD recording
+        # Track day transitions for EOD recording, before this bar replaces
+        # the last price of the day before
         current_date = timestamp.date()
         if self._last_date is None or current_date != self._last_date:
             # Record EOD for previous day's symbols
             if self._last_date is not None:
                 for sym, price in self._current_prices.items():
                     self._strategy.record_eod(sym, price)
+                self._current_prices.clear()
                 self._day_count += 1
 
             self._last_date = current_date
+
+        self._strategy.update(symbol, timestamp, open_price, close, volume)
+        self._current_prices[symbol] = close
+        self._bars_seen += 1
 
         if self._state == StrategyState.WARMING_UP and self._day_count >= self.MIN_WARMUP_DAYS:
             self._state = StrategyState.ACTIVE

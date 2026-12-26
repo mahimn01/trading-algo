@@ -413,10 +413,10 @@ def test_controller_call_order_matches_runner() -> None:
     ).run(runner_bars({"AAA": frame}))
     assert ours.calls == theirs.calls
     assert ours.calls[:4] == [
-        "generate_signals",
-        "update_portfolio_state",
         "add_return",
         "new_trading_day",
+        "update_portfolio_state",
+        "generate_signals",
     ]
 
 

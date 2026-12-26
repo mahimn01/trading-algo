@@ -7,50 +7,49 @@ expiry pinning, tax-loss selling, and index reconstitution pressure.
 
 The underlying strategy has a date-based interface: ``update(dt, prices)``
 accepts a datetime and a dict of symbol -> close price, while
-``generate_signals(dt, prices)`` accepts a datetime and a dict of
+``get_target_weights(dt, prices)`` accepts a datetime and a dict of
 symbol -> price array.
 
-The adapter accumulates per-symbol OHLCV data, converts it to the
-formats the underlying strategy expects, and maps FlowSignal objects
-into per-symbol StrategySignals for the controller.
+The adapter accumulates one price per symbol and day, converts them to the
+formats the underlying strategy expects, and hands the strategy's target
+weights to the controller, one StrategySignal per symbol.
 """
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional
 
 import numpy as np
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.flow_pressure import (
     FlowPressureStrategy,
     FlowPressureConfig,
+    FlowSignal,
 )
 
-logger = logging.getLogger(__name__)
-
-# Minimum bars before the strategy can activate.
+# Minimum days before the strategy can activate.
 _WARMUP_BARS = 30
 
 
-class FlowPressureAdapter(TradingStrategy):
+class FlowPressureAdapter(DailyAdapter):
     """
     Wraps FlowPressureStrategy as a TradingStrategy.
 
-    Needs at least ~30 bars of price data before the underlying
+    Needs at least ~30 days of price data before the underlying
     sub-strategies have enough history for confidence estimation and
-    momentum ranking.  After warmup it emits one signal per symbol
-    per active flow type (turn-of-month, quarter-end, etc.).
+    momentum ranking.  After warmup it emits one signal per symbol,
+    which sums up all active flow types (turn-of-month, quarter-end, etc.).
     """
 
     def __init__(self, config: Optional[FlowPressureConfig] = None):
+        super().__init__()
         self._strategy = FlowPressureStrategy(config)
         self._config = config or FlowPressureConfig()
         self._state = StrategyState.WARMING_UP
@@ -75,17 +74,8 @@ class FlowPressureAdapter(TradingStrategy):
     def state(self) -> StrategyState:
         return self._state
 
-    def update(
-        self,
-        symbol: str,
-        timestamp: datetime,
-        open_price: float,
-        high: float,
-        low: float,
-        close: float,
-        volume: float,
-    ) -> None:
-        self._price_history[symbol].append(close)
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
+        self._price_history[symbol].append(price)
         self._bars_per_symbol[symbol] += 1
         self._latest_timestamp = timestamp
 
@@ -101,9 +91,9 @@ class FlowPressureAdapter(TradingStrategy):
 
         # Feed the underlying strategy with a single-symbol price dict.
         # The strategy's update() expects (datetime, Dict[str, float]).
-        self._strategy.update(timestamp, {symbol: close})
+        self._strategy.update(timestamp, {symbol: price})
 
-        # Activate once any symbol has enough bars
+        # Activate once any symbol has enough days
         if self._state == StrategyState.WARMING_UP:
             ready = sum(
                 1
@@ -113,7 +103,7 @@ class FlowPressureAdapter(TradingStrategy):
             if ready >= 1:
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -131,52 +121,27 @@ class FlowPressureAdapter(TradingStrategy):
         if not prices:
             return []
 
-        # Generate flow-pressure signals
-        try:
-            flow_signals = self._strategy.generate_signals(timestamp, prices)
-        except Exception:
-            logger.debug(
-                "Flow pressure signal generation failed",
-                exc_info=True,
-            )
-            return []
+        by_symbol: Dict[str, List[FlowSignal]] = defaultdict(list)
+        for fs in self._strategy.generate_signals(timestamp, prices):
+            by_symbol[fs.symbol].append(fs)
 
-        # Compute target weights for exposure tracking
-        try:
-            self._last_weights = self._strategy.get_target_weights(
-                timestamp, prices
-            )
-        except Exception:
-            self._last_weights = {}
+        # The strategy adds up the flows of a symbol, scales them by
+        # volatility and keeps to its limits
+        self._last_weights = self._strategy.get_target_weights(timestamp, prices)
 
         signals: List[StrategySignal] = []
-        for fs in flow_signals:
-            # Map continuous direction [-1, +1] to discrete
-            if fs.direction > 0:
-                direction = 1
-            elif fs.direction < 0:
-                direction = -1
-            else:
-                continue
-
-            entry_price = None
-            if fs.symbol in prices:
-                entry_price = float(prices[fs.symbol][-1])
-
+        for symbol, weight in self._last_weights.items():
+            causes = [fs for fs in by_symbol[symbol] if fs.direction * weight > 0]
             signals.append(
                 StrategySignal(
                     strategy_name=self.name,
-                    symbol=fs.symbol,
-                    direction=direction,
-                    target_weight=abs(fs.position_size),
-                    confidence=fs.confidence,
-                    entry_price=entry_price,
+                    symbol=symbol,
+                    direction=1 if weight > 0 else -1,
+                    target_weight=abs(weight),
+                    confidence=max(fs.confidence for fs in causes),
+                    entry_price=float(prices[symbol][-1]),
                     trade_type="flow_pressure",
-                    metadata={
-                        "flow_type": fs.flow_type,
-                        "expected_magnitude": fs.expected_magnitude,
-                        "expected_duration": fs.expected_duration,
-                    },
+                    metadata={"flow_types": [fs.flow_type for fs in causes]},
                 )
             )
 
@@ -189,6 +154,7 @@ class FlowPressureAdapter(TradingStrategy):
         return {}
 
     def reset(self) -> None:
+        super().reset()
         self._strategy.reset()
         self._price_history.clear()
         self._bars_per_symbol.clear()

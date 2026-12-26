@@ -17,6 +17,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from trading_algo.multi_strategy.adapters._trades import OpenTrades
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
@@ -35,9 +36,10 @@ class HurstAdaptiveAdapter(TradingStrategy):
     Wraps HurstAdaptiveStrategy as a TradingStrategy.
 
     Needs at least ``config.warmup`` bars (default 100) per symbol
-    before producing signals.  After warmup, it emits signals in
-    trending or mean-reverting regimes and stays flat during
-    random-walk periods.
+    before producing signals.  After warmup, it opens trades in
+    trending or mean-reverting regimes and none during random-walk
+    periods.  A trade ends at its stop, at its target or when the
+    strategy turns round.
     """
 
     def __init__(self, config: Optional[HurstConfig] = None):
@@ -48,6 +50,7 @@ class HurstAdaptiveAdapter(TradingStrategy):
         # Per-symbol bar counts and latest prices
         self._bars_per_symbol: Dict[str, int] = defaultdict(int)
         self._current_prices: Dict[str, float] = {}
+        self._open_trades = OpenTrades()
 
     # ── Protocol implementation ────────────────────────────────────────
 
@@ -93,21 +96,16 @@ class HurstAdaptiveAdapter(TradingStrategy):
         if self._state != StrategyState.ACTIVE:
             return []
 
+        self._open_trades.close_finished(self._current_prices, timestamp)
+
         # Filter to symbols with sufficient history
         eligible = [
             s for s in symbols
             if self._bars_per_symbol.get(s, 0) >= self._config.warmup
         ]
 
-        if not eligible:
-            return []
-
-        # Generate inner signals
-        hurst_signals = self._strategy.generate_signals(eligible)
-
-        signals: List[StrategySignal] = []
-        for hs in hurst_signals:
-            signals.append(StrategySignal(
+        for hs in self._strategy.generate_signals(eligible):
+            self._open_trades.open(StrategySignal(
                 strategy_name=self.name,
                 symbol=hs.symbol,
                 direction=hs.direction,
@@ -120,7 +118,7 @@ class HurstAdaptiveAdapter(TradingStrategy):
                 metadata=hs.metadata,
             ))
 
-        return signals
+        return self._open_trades.signals()
 
     def get_current_exposure(self) -> float:
         # Exposure is tracked externally by the controller
@@ -133,4 +131,5 @@ class HurstAdaptiveAdapter(TradingStrategy):
         self._strategy.reset()
         self._bars_per_symbol.clear()
         self._current_prices.clear()
+        self._open_trades.clear()
         self._state = StrategyState.WARMING_UP

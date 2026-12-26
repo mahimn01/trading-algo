@@ -109,6 +109,12 @@ def test_daily_returns_multiply_up_to_the_total() -> None:
     assert len(results.daily_returns) == len(results.timestamps)
 
 
+def test_the_average_share_in_stocks_subtracts_what_is_sold_short() -> None:
+    """An order fills a bar after the decision, and nothing is decided on the first day."""
+    results = make_runner([0.12] * 5 + [-0.18] * 5).run(daily_bars([100.0] * 10))
+    assert results.average_invested == pytest.approx((2 * 0 + 4 * 0.12 - 4 * 0.18) / 10)
+
+
 def test_every_sale_books_the_profit_on_its_own_shares() -> None:
     runner = make_runner()
     runner._current_prices["AAA"] = 100.0
@@ -130,6 +136,16 @@ def test_commission_counts_the_shares_that_existed_then() -> None:
     runner = make_runner([0.2] * 4, commission_per_share=0.01, splits={"AAA": [(date(2025, 1, 9), 10)]})
     results = runner.run(daily_bars([10.0] * 4))
     assert results.total_return * 100_000 == pytest.approx(-(200 * 0.01 + 2000 * 0.01), abs=0.01)
+
+
+def test_a_purchase_cut_for_lack_of_cash_pays_for_the_shares_it_gets() -> None:
+    runner = make_runner(commission_per_share=1.0)
+    runner._current_prices["AAA"] = 100.0
+    runner._cash = 1_000.0  # of an account worth $100,000
+    runner._open_position(signal("AAA", 0.10), START)  # wants 100 shares
+    shares = runner._positions["AAA"]
+    assert 5 < shares < 10
+    assert runner._cash == pytest.approx(1_000 - shares * 101)
 
 
 def test_commission_has_a_minimum_of_at_most_one_percent() -> None:

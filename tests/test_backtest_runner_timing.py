@@ -74,19 +74,48 @@ def make_data(symbols: list[str], days: int, bars_per_day: int = 1) -> dict[str,
     return data
 
 
-def run(
-    data: dict[str, list[SimpleNamespace]], signal_interval_bars: int = 0,
-) -> tuple[ReactsToEveryClose, list[dict]]:
-    strategy = ReactsToEveryClose()
-    controller = MultiStrategyController(
-        ControllerConfig(allocations={strategy.name: StrategyAllocation(weight=1.0)})
-    )
-    controller.register(strategy)
-    runner = MultiStrategyBacktestRunner(controller, MultiStrategyBacktestConfig(
-        symbols=list(data), slippage_bps=0.0, signal_interval_bars=signal_interval_bars,
+def make_runner(
+    strategy: TradingStrategy, data: dict[str, list[SimpleNamespace]], **config: object,
+) -> MultiStrategyBacktestRunner:
+    controller = MultiStrategyController(ControllerConfig(
+        allocations={strategy.name: StrategyAllocation(weight=1.0)}, max_single_symbol_weight=1.0,
     ))
+    controller.register(strategy)
+    return MultiStrategyBacktestRunner(controller, MultiStrategyBacktestConfig(
+        symbols=list(data), slippage_bps=0.0, **config,
+    ))
+
+
+def run(data: dict[str, list[SimpleNamespace]], **config: object) -> tuple[ReactsToEveryClose, list[dict]]:
+    strategy = ReactsToEveryClose()
+    runner = make_runner(strategy, data, **config)
     runner.run(data)
     return strategy, runner._trades
+
+
+class FollowsAPlan(TradingStrategy):
+    """Wants what the plan says for the number of times it has been asked."""
+
+    name = "Plan"
+    state = StrategyState.ACTIVE
+
+    def __init__(self, plan: list[dict[str, float]]) -> None:
+        self.plan = plan
+        self.asked: list[datetime] = []
+
+    def update(
+        self, symbol: str, timestamp: datetime, open_price: float, high: float,
+        low: float, close: float, volume: float,
+    ) -> None:
+        pass
+
+    def generate_signals(self, symbols: list[str], timestamp: datetime) -> list[StrategySignal]:
+        weights = self.plan[min(len(self.asked), len(self.plan) - 1)]
+        self.asked.append(timestamp)
+        return [
+            StrategySignal(strategy_name=self.name, symbol=s, direction=1, target_weight=w, confidence=1.0)
+            for s, w in weights.items()
+        ]
 
 
 def test_a_decision_sees_every_bar_of_its_time() -> None:
@@ -134,3 +163,81 @@ def test_intraday_decisions_keep_their_rhythm() -> None:
     assert decided[:5] == [2, 4, 6, 9, 11]
     # The next day starts with its own decision, and the count starts over after its first bar.
     assert decided[5:] == [12, 14, 16, 19, 21, 23]
+
+
+def test_a_newer_signal_replaces_one_that_has_not_filled() -> None:
+    data = make_data(["AAA", "BBB"], days=1, bars_per_day=6)
+    del data["BBB"][1:3]  # no trade in BBB for ten minutes
+    runner = make_runner(FollowsAPlan([{"BBB": 0.2}, {"BBB": 0.1}]), data, signal_interval_bars=1)
+    runner.run(data)
+    first, last = runner._trades
+    assert first["timestamp"] == data["BBB"][1].timestamp
+    assert first["shares"] * first["price"] == pytest.approx(10_000)
+    assert last["strategy"] == "exit"
+
+
+def test_sales_pay_for_the_purchases_of_the_same_moment() -> None:
+    data = make_data(["AAA", "BBB"], days=1, bars_per_day=4)
+    runner = make_runner(
+        FollowsAPlan([{"BBB": 0.9}, {"AAA": 0.9}]), data, signal_interval_bars=1, max_position_pct=1.0,
+    )
+    runner.run(data)
+    buy_b, sell_b, buy_a, _ = runner._trades
+    assert (sell_b["symbol"], buy_a["symbol"]) == ("BBB", "AAA")
+    assert sell_b["timestamp"] == buy_a["timestamp"]
+    assert buy_a["shares"] * buy_a["price"] == pytest.approx(0.9 * runner._equity, rel=0.05)
+
+
+def test_an_order_within_the_day_books_its_result_on_that_day() -> None:
+    """The value of the account stood still while nothing was held, so the last sale only counted when the next stock came."""
+    data = make_data(["AAA"], days=3, bars_per_day=5)
+    runner = make_runner(FollowsAPlan([{"AAA": 0.25}, {}]), data, signal_interval_bars=1, commission_per_share=0.0)
+    results = runner.run(data)
+    bought, sold = runner._trades
+    profit = sold["shares"] * -sold["price"] - bought["shares"] * bought["price"]
+    assert results.daily_returns[0] == pytest.approx(profit / 100_000)
+    assert results.daily_returns[1:] == [0, 0]
+
+
+def test_the_old_day_is_booked_before_the_first_question_of_the_new_one() -> None:
+    """A day's loss used to stop the purchases of the next morning."""
+    data = make_data(["AAA"], days=3, bars_per_day=3)
+    for bar in data["AAA"][3:]:
+        bar.open = bar.high = bar.low = bar.close = 50.0
+    strategy = FollowsAPlan([{"AAA": 0.25}])
+    runner = make_runner(strategy, data, signal_interval_bars=1)
+    seen: list[tuple[int, float]] = []
+    ask = runner.controller.generate_signals
+
+    def note(*args: object) -> list[StrategySignal]:
+        seen.append((len(runner.controller._returns), runner.controller._daily_pnl))
+        return ask(*args)
+
+    runner.controller.generate_signals = note
+    runner.run(data)
+    assert [returns for returns, _ in seen] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+    assert seen[3][1] == 0
+    assert runner.controller._returns[0] < -0.10
+
+
+def test_strategies_hear_the_time_at_the_end_of_the_bar() -> None:
+    """Prices carry the time at which a bar starts. The bar that starts at 15:50 is known at 15:55."""
+    data = make_data(["AAA"], days=1, bars_per_day=3)
+    strategy = FollowsAPlan([{}])
+    make_runner(strategy, data, signal_interval_bars=1, bar_minutes=5).run(data)
+    assert strategy.asked == [bar.timestamp + timedelta(minutes=5) for bar in data["AAA"]]
+
+
+def test_bars_before_the_start_only_warm_the_strategies_up() -> None:
+    data = make_data(["AAA"], days=6, bars_per_day=2)
+    start = data["AAA"][6].timestamp
+    strategy, trades = run(data, signal_interval_bars=1, start_date=start.date())
+    assert strategy.decisions[0][0] == start
+    assert trades[0]["timestamp"] == data["AAA"][7].timestamp
+    assert strategy.closes.keys() == {"AAA"}
+    seen: list[datetime] = []
+    strategy.update = lambda symbol, timestamp, *_: seen.append(timestamp)
+    runner = make_runner(strategy, data, signal_interval_bars=1, start_date=start.date())
+    results = runner.run(data)
+    assert seen == [bar.timestamp for bar in data["AAA"]]
+    assert len(results.daily_returns) == 3

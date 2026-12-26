@@ -18,13 +18,11 @@ LiquidityCycleSignal objects into StrategySignals.
 
 from __future__ import annotations
 
-import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from typing import Dict, List, Optional
 
-import numpy as np
-
+from trading_algo.multi_strategy.adapters._trades import OpenTrades
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
@@ -34,8 +32,6 @@ from trading_algo.quant_core.strategies.intraday.liquidity_cycles import (
     LiquidityCycleStrategy,
     LiquidityCycleConfig,
 )
-
-logger = logging.getLogger(__name__)
 
 # Minimum bars before the strategy can activate.
 _WARMUP_BARS = 20
@@ -47,10 +43,12 @@ class LiquidityCycleAdapter(TradingStrategy):
 
     Needs at least ~20 intraday bars before the underlying strategy has
     enough data for ATR calculation, volume scoring, and momentum
-    confirmation.  After warmup it emits at most one signal per symbol
-    per bar (the strategy enforces one active signal per symbol
-    internally).
+    confirmation.  After warmup it opens at most one trade per symbol
+    and day.  A trade ends at its stop, at its target, after its expected
+    holding time or at 15:55.
     """
+
+    DAY_END = time(15, 55)
 
     def __init__(self, config: Optional[LiquidityCycleConfig] = None):
         self._strategy = LiquidityCycleStrategy(config)
@@ -60,8 +58,8 @@ class LiquidityCycleAdapter(TradingStrategy):
         # Track total bars ingested per symbol
         self._bars_per_symbol: Dict[str, int] = defaultdict(int)
 
-        # Cache the latest signal per symbol for exposure calculation
-        self._active_signals: Dict[str, float] = {}
+        self._current_prices: Dict[str, float] = {}
+        self._open_trades = OpenTrades()
 
     # ── Protocol implementation ────────────────────────────────────────
 
@@ -89,6 +87,7 @@ class LiquidityCycleAdapter(TradingStrategy):
             symbol, timestamp, open_price, high, low, close, volume
         )
         self._bars_per_symbol[symbol] += 1
+        self._current_prices[symbol] = close
 
         # Activate once any symbol has accumulated enough bars
         if self._state == StrategyState.WARMING_UP:
@@ -108,23 +107,17 @@ class LiquidityCycleAdapter(TradingStrategy):
         if self._state != StrategyState.ACTIVE:
             return []
 
-        signals: List[StrategySignal] = []
+        self._open_trades.close_finished(self._current_prices, timestamp)
+        day_end = datetime.combine(timestamp, self.DAY_END, timestamp.tzinfo)
+        if timestamp >= day_end:
+            return self._open_trades.signals()
 
         for symbol in symbols:
             if self._bars_per_symbol.get(symbol, 0) < _WARMUP_BARS:
                 continue
 
             # The underlying strategy returns a single signal or None
-            try:
-                lc_signal = self._strategy.generate_signal(symbol, timestamp)
-            except Exception:
-                logger.debug(
-                    "Liquidity cycle signal generation failed for %s",
-                    symbol,
-                    exc_info=True,
-                )
-                continue
-
+            lc_signal = self._strategy.generate_signal(symbol, timestamp)
             if lc_signal is None:
                 continue
 
@@ -136,9 +129,8 @@ class LiquidityCycleAdapter(TradingStrategy):
             else:
                 continue
 
-            self._active_signals[symbol] = lc_signal.position_size
-
-            signals.append(
+            holding_time = timedelta(minutes=lc_signal.expected_holding_minutes)
+            self._open_trades.open(
                 StrategySignal(
                     strategy_name=self.name,
                     symbol=symbol,
@@ -153,13 +145,14 @@ class LiquidityCycleAdapter(TradingStrategy):
                         "regime": lc_signal.regime.name,
                         "expected_holding_minutes": lc_signal.expected_holding_minutes,
                     },
-                )
+                ),
+                until=min(timestamp + holding_time, day_end),
             )
 
-        return signals
+        return self._open_trades.signals()
 
     def get_current_exposure(self) -> float:
-        return sum(abs(w) for w in self._active_signals.values())
+        return sum(trade.target_weight for trade in self._open_trades.signals())
 
     def get_performance_stats(self) -> Dict[str, float]:
         stats = self._strategy.get_session_stats()
@@ -171,5 +164,6 @@ class LiquidityCycleAdapter(TradingStrategy):
     def reset(self) -> None:
         self._strategy.reset()
         self._bars_per_symbol.clear()
-        self._active_signals.clear()
+        self._current_prices.clear()
+        self._open_trades.clear()
         self._state = StrategyState.WARMING_UP

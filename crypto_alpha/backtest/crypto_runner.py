@@ -236,18 +236,12 @@ class CryptoBacktestRunner:
                 and self._equity > 0
                 and not is_new_day
             ):
-                signals = self.controller.generate_signals(
-                    symbols, ts, self._equity
-                )
-                self._process_signals(signals, ts)
+                self._ask_controller(symbols, ts)
                 bars_since_signal = 0
 
             if is_new_day:
                 if self._equity > 0:
-                    signals = self.controller.generate_signals(
-                        symbols, ts, self._equity
-                    )
-                    self._process_signals(signals, ts)
+                    self._ask_controller(symbols, ts)
                     bars_since_signal = 0
 
                 # Record daily metrics
@@ -280,6 +274,21 @@ class CryptoBacktestRunner:
             progress_callback(0.95, "Computing metrics...")
 
         return self._build_results()
+
+    def _ask_controller(self, symbols: List[str], timestamp: datetime) -> None:
+        """Tell the controller what is held now, ask it, and queue its signals.
+
+        It only sends what has changed, so its limits need the rest from here.
+        """
+        self.controller.update_portfolio_state(
+            equity=self._equity,
+            positions={
+                sym: pos.size * self._current_prices.get(sym, pos.entry_price) / self._equity
+                for sym, pos in self._positions.items()
+            },
+        )
+        signals = self.controller.generate_signals(symbols, timestamp, self._equity)
+        self._process_signals(signals, timestamp)
 
     def _execute_pending_signals(self, timestamp: datetime) -> None:
         """Execute all pending signals at current bar's OPEN prices."""

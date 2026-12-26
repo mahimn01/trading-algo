@@ -2,9 +2,9 @@
 Adapter wrapping the Pairs Trading (Statistical Arbitrage) strategy.
 
 Pairs trading is market-neutral: it simultaneously longs one stock and
-shorts its cointegrated pair.  The adapter maps the pair-level signals
-into per-symbol StrategySignals so the controller can manage them
-alongside directional strategies.
+shorts its cointegrated pair.  The adapter maps every open pair into
+per-symbol StrategySignals so the controller can manage them alongside
+directional strategies.
 """
 
 from __future__ import annotations
@@ -16,10 +16,10 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.intraday.pairs_trading import (
     PairsTradingStrategy,
@@ -29,18 +29,19 @@ from trading_algo.quant_core.strategies.intraday.pairs_trading import (
 logger = logging.getLogger(__name__)
 
 
-class PairsStrategyAdapter(TradingStrategy):
+class PairsStrategyAdapter(DailyAdapter):
     """
     Wraps PairsTradingStrategy as a TradingStrategy.
 
-    The pairs strategy emits *two* StrategySignals per trade (one long,
-    one short) to ensure the controller can track each leg separately.
+    The adapter names *two* StrategySignals per open pair (one long, one
+    short) to ensure the controller can track each leg separately.
     """
 
-    # Minimum price history bars before the strategy activates
+    # Minimum days of price history before the strategy activates
     MIN_WARMUP_BARS = 60
 
     def __init__(self, config: Optional[PairConfig] = None):
+        super().__init__()
         self._pairs = PairsTradingStrategy(config)
         self._config = config or PairConfig()
         self._state = StrategyState.WARMING_UP
@@ -60,18 +61,9 @@ class PairsStrategyAdapter(TradingStrategy):
     def state(self) -> StrategyState:
         return self._state
 
-    def update(
-        self,
-        symbol: str,
-        timestamp: datetime,
-        open_price: float,
-        high: float,
-        low: float,
-        close: float,
-        volume: float,
-    ) -> None:
-        self._price_history[symbol].append(close)
-        self._current_prices[symbol] = close
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
+        self._price_history[symbol].append(price)
+        self._current_prices[symbol] = price
         self._bars_per_symbol[symbol] += 1
 
         # Keep bounded history
@@ -88,7 +80,7 @@ class PairsStrategyAdapter(TradingStrategy):
             if ready >= 2:
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -110,65 +102,33 @@ class PairsStrategyAdapter(TradingStrategy):
             self._current_prices, price_data, timestamp,
         )
 
-        # Generate new pair signals
-        pair_signals = self._pairs.generate_signals(
-            symbols=list(price_data.keys()),
+        # Then open new ones. Other symbols can have prices too, but only
+        # these may be traded.
+        for signal in self._pairs.generate_signals(
+            symbols=[s for s in symbols if s in price_data],
             price_data=price_data,
             current_prices=self._current_prices,
             current_date=timestamp,
-        )
+        ):
+            self._pairs.open_position(signal, timestamp)
 
+        # Long spread: long stock_a, short stock_b. Short spread: the reverse.
         signals: List[StrategySignal] = []
-        for ps in pair_signals:
-            action = ps.get("action", "")
-            stock_a = ps.get("stock_a", "")
-            stock_b = ps.get("stock_b", "")
-            zscore = abs(ps.get("zscore", 0.0))
-            half_weight = self._config.position_size / 2
-
-            if action == "long_spread":
-                # Long stock_a, short stock_b
+        for pair in self._pairs.positions:
+            side = 1 if pair.side == "long_spread" else -1
+            for symbol, direction, price in (
+                (pair.stock_a, side, pair.entry_price_a),
+                (pair.stock_b, -side, pair.entry_price_b),
+            ):
                 signals.append(StrategySignal(
                     strategy_name=self.name,
-                    symbol=stock_a,
-                    direction=1,
-                    target_weight=half_weight,
-                    confidence=min(1.0, zscore / 3.0),
-                    entry_price=ps.get("price_a"),
-                    trade_type="pairs_long_leg",
-                    metadata={"pair": ps.get("pair_name"), "zscore": ps.get("zscore")},
-                ))
-                signals.append(StrategySignal(
-                    strategy_name=self.name,
-                    symbol=stock_b,
-                    direction=-1,
-                    target_weight=half_weight,
-                    confidence=min(1.0, zscore / 3.0),
-                    entry_price=ps.get("price_b"),
-                    trade_type="pairs_short_leg",
-                    metadata={"pair": ps.get("pair_name"), "zscore": ps.get("zscore")},
-                ))
-            elif action == "short_spread":
-                # Short stock_a, long stock_b
-                signals.append(StrategySignal(
-                    strategy_name=self.name,
-                    symbol=stock_a,
-                    direction=-1,
-                    target_weight=half_weight,
-                    confidence=min(1.0, zscore / 3.0),
-                    entry_price=ps.get("price_a"),
-                    trade_type="pairs_short_leg",
-                    metadata={"pair": ps.get("pair_name"), "zscore": ps.get("zscore")},
-                ))
-                signals.append(StrategySignal(
-                    strategy_name=self.name,
-                    symbol=stock_b,
-                    direction=1,
-                    target_weight=half_weight,
-                    confidence=min(1.0, zscore / 3.0),
-                    entry_price=ps.get("price_b"),
-                    trade_type="pairs_long_leg",
-                    metadata={"pair": ps.get("pair_name"), "zscore": ps.get("zscore")},
+                    symbol=symbol,
+                    direction=direction,
+                    target_weight=self._config.position_size / 2,
+                    confidence=min(1.0, abs(pair.entry_zscore) / 3.0),
+                    entry_price=price,
+                    trade_type="pairs_long_leg" if direction > 0 else "pairs_short_leg",
+                    metadata={"pair": pair.pair_name, "zscore": pair.entry_zscore},
                 ))
 
         return signals
@@ -184,6 +144,7 @@ class PairsStrategyAdapter(TradingStrategy):
             return {}
 
     def reset(self) -> None:
+        super().reset()
         self._pairs = PairsTradingStrategy(self._config)
         self._price_history.clear()
         self._current_prices.clear()

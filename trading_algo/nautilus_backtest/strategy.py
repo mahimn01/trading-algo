@@ -11,11 +11,11 @@ Timeline for each session (all times New York):
   first, so their cash is available to buys. They fill at the open, moved by
   the cost model.
 * 16:00 bar, then the close alert. It runs the runner's steps in the runner's
-  order: ``generate_signals`` (only after every symbol's bar for the session
-  has arrived, so there is no look-ahead), ``update_portfolio_state``, record
-  the session return, ``add_return``, ``new_trading_day``, and
-  ``detect_regime`` every 5th session when enabled. Like the runner, no
-  signals are generated on the first session.
+  order: record the session return, ``add_return``, ``new_trading_day``,
+  ``detect_regime`` every 5th session when enabled, ``update_portfolio_state``
+  and ``generate_signals`` (only after every symbol's bar for the session has
+  arrived, so there is no look-ahead). Like the runner, no signals are
+  generated on the first session.
 
 Behaviour kept from the runner on purpose, so the two engines stay comparable:
 
@@ -23,11 +23,10 @@ Behaviour kept from the runner on purpose, so the two engines stay comparable:
   order filled at a known open would be.
 * A signal for a symbol with no bar the next session waits until that
   symbol trades again.
-* ``new_trading_day`` resets the controller's daily P&L right after it is
-  set, so the controller's daily-loss stop cannot fire in either engine.
-
-If the controller returns several signals for one symbol, the last one sets
-the target and a single order trades to it (the runner trades each in turn).
+* A session's loss is booked before the controller is asked. With one bar per
+  session the controller's daily-loss stop cannot fire in either engine.
+* If the controller returns several signals for one symbol, the last one sets
+  the target.
 
 The strategy keeps its own cash and position ledger from fill events. That
 ledger is the official per-session NAV, and it is reconciled against
@@ -314,22 +313,7 @@ class ControllerStrategy(Strategy):
         )
 
         if index > 0:
-            if equity > 0:
-                signals = self.controller.generate_signals(self.symbols, session.timestamp, equity)
-                for sig in signals:
-                    self._pending[sig.symbol] = sig
-                    self.signals.append((session.day, sig))
-            weights = (
-                {sym: qty * self.marks[sym] / equity for sym, qty in self.ledger.positions.items()}
-                if equity > 0
-                else {}
-            )
             daily_return = equity / self._day_open_equity - 1 if self._day_open_equity > 0 else 0.0
-            self.controller.update_portfolio_state(
-                equity=equity,
-                positions=weights,
-                daily_pnl=daily_return,
-            )
             self.returns.append((session.day, daily_return))
             self.controller.add_return(daily_return)
             self.controller.new_trading_day()
@@ -337,6 +321,15 @@ class ControllerStrategy(Strategy):
             self._boundaries += 1
             if self._boundaries % 5 == 0 and self.controller.config.enable_regime_adaptation:
                 self.controller.detect_regime()
+            if equity > 0:
+                weights = {
+                    sym: qty * self.marks[sym] / equity for sym, qty in self.ledger.positions.items()
+                }
+                self.controller.update_portfolio_state(equity=equity, positions=weights)
+                signals = self.controller.generate_signals(self.symbols, session.timestamp, equity)
+                for sig in signals:
+                    self._pending[sig.symbol] = sig
+                    self.signals.append((session.day, sig))
 
         if index == len(self.config.sessions) - 1 and self.config.liquidate_at_end:
             self._pending.clear()

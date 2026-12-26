@@ -59,6 +59,13 @@ class TradingStrategy(ABC):
     Adapters wrap existing strategy objects to conform to this interface.
     """
 
+    names_all_holdings: bool = True
+    """What it means when the strategy doesn't name a symbol.
+
+    True: its list is everything it wants to hold now, so a symbol that is
+    missing gets sold. False: it says when to buy and when to sell, so a
+    symbol that is missing stays as it is."""
+
     @property
     @abstractmethod
     def name(self) -> str:
@@ -94,14 +101,15 @@ class TradingStrategy(ABC):
         timestamp: datetime,
     ) -> List[StrategySignal]:
         """
-        Produce zero or more signals for the current bar.
+        Say what the strategy wants to hold after the current bar.
 
         The controller calls this once per bar after all ``update()``
         calls for that bar are complete.
 
         Returns:
-            List of StrategySignal objects.  An empty list means
-            "no opinion" for this bar.
+            List of StrategySignal objects.  ``names_all_holdings`` says
+            what happens to a symbol that isn't in it.  A strategy that
+            can't decide raises an error, and what it holds stays.
         """
 
     def get_current_exposure(self) -> float:

@@ -21,10 +21,10 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from trading_algo.multi_strategy.adapters._daily import DailyAdapter
 from trading_algo.multi_strategy.protocol import (
     StrategySignal,
     StrategyState,
-    TradingStrategy,
 )
 from trading_algo.quant_core.strategies.regime_transition import (
     RegimeTransitionStrategy,
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 _WARMUP_BARS = 60
 
 
-class RegimeTransitionAdapter(TradingStrategy):
+class RegimeTransitionAdapter(DailyAdapter):
     """
     Wraps RegimeTransitionStrategy as a TradingStrategy.
 
@@ -57,6 +57,7 @@ class RegimeTransitionAdapter(TradingStrategy):
         hmm_n_states: int = 3,
         hmm_retrain_frequency: int = 21,
     ):
+        super().__init__()
         self._config = config or TransitionConfig()
         self._state = StrategyState.WARMING_UP
 
@@ -71,7 +72,6 @@ class RegimeTransitionAdapter(TradingStrategy):
         self._daily_count: Dict[str, int] = defaultdict(int)
 
         # Intraday accumulators for current day
-        self._current_day: Dict[str, object] = {}  # symbol -> date
         self._intraday_high: Dict[str, float] = defaultdict(lambda: -np.inf)
         self._intraday_low: Dict[str, float] = defaultdict(lambda: np.inf)
         self._intraday_close: Dict[str, float] = {}
@@ -104,11 +104,15 @@ class RegimeTransitionAdapter(TradingStrategy):
         close: float,
         volume: float,
     ) -> None:
-        current_date = timestamp.date()
+        super().update(symbol, timestamp, open_price, high, low, close, volume)
 
         # Aggregate intraday bars into daily OHLC
-        prev_date = self._current_day.get(symbol)
-        if prev_date is not None and current_date != prev_date:
+        self._intraday_high[symbol] = max(self._intraday_high[symbol], high)
+        self._intraday_low[symbol] = min(self._intraday_low[symbol], low)
+        self._intraday_close[symbol] = close
+
+    def update_day(self, symbol: str, timestamp: datetime, price: float) -> None:
+        if symbol in self._intraday_close:
             # New day: flush previous day's aggregated bar
             self._daily_close[symbol].append(self._intraday_close[symbol])
             self._daily_high[symbol].append(self._intraday_high[symbol])
@@ -126,15 +130,8 @@ class RegimeTransitionAdapter(TradingStrategy):
                     del hist[: len(hist) - max_len]
 
             # Reset intraday accumulators
-            self._intraday_high[symbol] = high
-            self._intraday_low[symbol] = low
-        else:
-            # Same day: update intraday extremes
-            self._intraday_high[symbol] = max(self._intraday_high[symbol], high)
-            self._intraday_low[symbol] = min(self._intraday_low[symbol], low)
-
-        self._intraday_close[symbol] = close
-        self._current_day[symbol] = current_date
+            self._intraday_high[symbol] = -np.inf
+            self._intraday_low[symbol] = np.inf
 
         # Transition from WARMING_UP to ACTIVE once any symbol has
         # enough daily history.
@@ -147,7 +144,7 @@ class RegimeTransitionAdapter(TradingStrategy):
             if ready >= 1:
                 self._state = StrategyState.ACTIVE
 
-    def generate_signals(
+    def decide(
         self,
         symbols: List[str],
         timestamp: datetime,
@@ -206,23 +203,15 @@ class RegimeTransitionAdapter(TradingStrategy):
                 self._strategies[symbol] = strategy
 
             # Generate signal from the per-symbol strategy
-            try:
-                ts_signal = strategy.generate_signal(
-                    symbol=symbol,
-                    prices=prices,
-                    returns=returns,
-                    hmm_model=hmm,
-                    timestamp=timestamp,
-                    high_prices=high_prices if len(high_prices) > 0 else None,
-                    low_prices=low_prices if len(low_prices) > 0 else None,
-                )
-            except Exception:
-                logger.debug(
-                    "Regime transition signal generation failed for %s",
-                    symbol,
-                    exc_info=True,
-                )
-                continue
+            ts_signal = strategy.generate_signal(
+                symbol=symbol,
+                prices=prices,
+                returns=returns,
+                hmm_model=hmm,
+                timestamp=timestamp,
+                high_prices=high_prices if len(high_prices) > 0 else None,
+                low_prices=low_prices if len(low_prices) > 0 else None,
+            )
 
             if ts_signal is None:
                 continue
@@ -270,6 +259,7 @@ class RegimeTransitionAdapter(TradingStrategy):
         return {}
 
     def reset(self) -> None:
+        super().reset()
         for s in self._strategies.values():
             s.reset()
         self._strategies.clear()
@@ -277,7 +267,6 @@ class RegimeTransitionAdapter(TradingStrategy):
         self._daily_high.clear()
         self._daily_low.clear()
         self._daily_count.clear()
-        self._current_day.clear()
         self._intraday_high.clear()
         self._intraday_low.clear()
         self._intraday_close.clear()

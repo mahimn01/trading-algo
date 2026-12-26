@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, date, timedelta
 from operator import attrgetter
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy import stats as sp_stats
@@ -62,11 +62,11 @@ from trading_algo.multi_strategy.adapters import (
     CrossAssetDivergenceAdapter,
     FlowPressureAdapter,
 )
+from trading_algo.multi_strategy.protocol import StrategySignal
 from trading_algo.quant_core.data.ibkr_data_loader import load_universe_data
 from trading_algo.quant_core.strategies.pure_momentum import MomentumConfig
 from trading_algo.quant_core.strategies.regime_transition import TransitionConfig
 from trading_algo.quant_core.validation.pbo import DeflatedSharpe
-from trading_algo.orchestrator.config import OrchestratorConfig
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -86,7 +86,7 @@ START_DATE = "2016-01-01"
 END_DATE = "2026-02-25"
 
 INITIAL_CAPITAL = 100_000.0
-RISK_FREE_RATE = 0.045
+RISK_FREE_RATE = 0.0  # Cash earns nothing in this backtest, so no interest is subtracted, for SPY either
 
 RESULTS_DIR = PROJECT_ROOT / "backtest_results"
 
@@ -97,12 +97,16 @@ OOS_STEP_DAYS = 126          # 6 months of trading days
 IS_WINDOW_BARS = IS_WINDOW_DAYS * BARS_PER_DAY   # ~39,312
 OOS_STEP_BARS = OOS_STEP_DAYS * BARS_PER_DAY     # ~9,828
 
+# A run that starts later first shows the strategies the prices of the 14 months
+# before it, without trading. The longest look-back is 252 trading days.
+RUN_UP = timedelta(days=425)
+
 # Hard IS/OOS split
 HARD_IS_END = "2022-12-31"
 HARD_OOS_START = "2023-01-01"
 
-# Combo B strategy names (removed ORB and LiquidityCycles — they require
-# intraday signal generation which we don't use)
+# Combo B strategy names. ORB and LiquidityCycles trade within the day and were
+# left out when this script asked the strategies only once a day.
 COMBO_B_STRATEGIES = [
     "Orchestrator", "PairsTrading", "PureMomentum",
     "CrossAssetDivergence", "FlowPressure",
@@ -110,9 +114,12 @@ COMBO_B_STRATEGIES = [
 
 # At least this many setups were tried before this one was kept: the four combos
 # in run_validated_backtest.py, the version of this script before the current one,
-# the current one, and six variants of it (four trailing stops, another volatility
-# target, another way to settle opposite signals).
-SETUPS_TRIED = 12
+# the current one, six variants of it (four trailing stops, another volatility
+# target, another way to settle opposite signals), and six versions since then, each
+# with another mistake corrected. Dozens of test runs aren't counted, such as those with
+# other costs, other dates, or without one of the stocks or strategies. With 80 tries
+# the deflated Sharpe ratio would be about 0.62.
+SETUPS_TRIED = 18
 
 # Market regime date ranges
 REGIME_DEFINITIONS = [
@@ -172,11 +179,13 @@ def _run_single_backtest(args: tuple):
             end_idx = min(_date_to_bar_index_fast(ref_bars, end_dt), len(ref_bars))
         else:
             return f"ERROR: unknown slice_spec type: {slice_spec[0]}"
-        bar_slices = slice_bar_data(bar_data, start_idx, end_idx)
+        bar_slices = slice_with_run_up(bar_data, start_idx, end_idx)
+        first_bar = max(bar_data.values(), key=len)[start_idx]
 
         _, runner = build_controller_and_runner(
-            strategy_names, entropy_filter=entropy_filter,
+            strategy_names, bar_data, entropy_filter=entropy_filter,
             symbols=symbols, initial_capital=initial_capital,
+            start_date=first_bar.timestamp.date(),
         )
         result = runner.run(bar_slices)
         return result
@@ -298,6 +307,17 @@ def slice_bar_data(
     }
 
 
+def slice_with_run_up(
+    data: Dict[str, List[BarObject]],
+    start_idx: int,
+    end_idx: int,
+) -> Dict[str, List[BarObject]]:
+    """Cut like slice_bar_data, but begin RUN_UP earlier."""
+    ref_bars = max(data.values(), key=len)
+    first_day = ref_bars[start_idx].timestamp.date() - RUN_UP
+    return slice_bar_data(data, date_to_bar_index(ref_bars, first_day), end_idx)
+
+
 def filter_trading_symbols(data: Dict[str, List[BarObject]]) -> Dict[str, List[BarObject]]:
     """Return only trading symbols (exclude reference)."""
     return {sym: bars for sym, bars in data.items() if sym in TRADING_SYMBOLS}
@@ -309,35 +329,6 @@ def date_to_bar_index(bars: List[BarObject], target_date: date) -> int:
         if bar.timestamp.date() >= target_date:
             return i
     return len(bars)
-
-
-def extract_spy_daily_returns(bar_data: Dict[str, List[BarObject]]) -> Tuple[np.ndarray, List[date]]:
-    """
-    Compute SPY daily returns from bar data.
-
-    Returns last close of each day / last close of prev day - 1.
-    """
-    spy_bars = bar_data.get("SPY", [])
-    if len(spy_bars) < 2:
-        return np.array([]), []
-
-    # Group by day, take last close
-    daily_closes: Dict[date, float] = {}
-    for bar in spy_bars:
-        daily_closes[bar.timestamp.date()] = bar.close
-
-    sorted_dates = sorted(daily_closes.keys())
-    returns: List[float] = []
-    dates_out: List[date] = []
-
-    for i in range(1, len(sorted_dates)):
-        prev_close = daily_closes[sorted_dates[i - 1]]
-        curr_close = daily_closes[sorted_dates[i]]
-        if prev_close > 0:
-            returns.append(curr_close / prev_close - 1.0)
-            dates_out.append(sorted_dates[i])
-
-    return np.array(returns), dates_out
 
 
 def spy_returns_at(spy_bars: List[BarObject], timestamps: List[datetime]) -> np.ndarray:
@@ -367,26 +358,38 @@ def extract_daily_returns_from_equity(equity_curve: List[float]) -> np.ndarray:
 # Strategy combination factory
 # =========================================================================
 
-def _make_adapters(names: List[str]) -> List[Any]:
-    """Instantiate adapters by canonical name, skipping failures."""
-    # Orchestrator config tuned for 5-minute bar data with daily-only signals:
-    # - ATR thresholds scaled down ~20x (daily ATR% ≈ 20× 5-min ATR%)
-    # - Lower consensus bar: at market open, intraday regime is always
-    #   RANGE_BOUND (day_return ≈ 0), so we need a lower bar to enter
-    # - Lower mean reversion z-score: 1.0 vs 1.5 to trigger in range-bound
-    orch_cfg = OrchestratorConfig(
-        min_atr_pct=0.000001,      # effectively disabled for 5-min bars
-        max_atr_pct=0.05,          # 5% (very permissive)
-        min_consensus_edges=2,     # 2 of 6-7 edges (was 4)
-        min_consensus_score=0.15,  # (was 0.5) — lower for 5-min
-        max_opposition_score=0.60, # (was 0.35) — more tolerant
-        min_directional_quality=0.35,  # (was 0.6) — more tolerant
-        max_position_pct=0.10,     # 10% max (was 3%)
-        mean_reversion_zscore=0.8, # (was 1.5) — trigger more in range-bound
-        warmup_bars=20,            # (was 30) — ready faster
-    )
+class FullDayOrchestrator(OrchestratorStrategyAdapter):
+    """
+    The Orchestrator, but only on days whose prices last until 15:55.
+
+    It sells everything at that time. On the other days (half days, and Wednesdays
+    whose afternoon is missing) it would keep its positions overnight.
+    """
+
+    def __init__(self, bar_data: Dict[str, List[BarObject]]) -> None:
+        super().__init__()
+        self._full_days = full_days(bar_data)
+
+    def generate_signals(self, symbols: List[str], timestamp: datetime) -> List[StrategySignal]:
+        return super().generate_signals(symbols, timestamp) if timestamp.date() in self._full_days else []
+
+
+def full_days(bar_data: Dict[str, List[BarObject]]) -> Set[date]:
+    """
+    The days on which SPY has a price at 15:55.
+
+    A bar without volume is one that load_universe_data has filled in with an older price.
+    """
+    return {
+        b.timestamp.date() for b in bar_data["SPY"]
+        if (b.timestamp.hour, b.timestamp.minute) == (15, 55) and b.volume > 0
+    }
+
+
+def _make_adapters(names: List[str], bar_data: Dict[str, List[BarObject]]) -> List[Any]:
+    """Instantiate adapters by canonical name."""
     registry: Dict[str, Callable[[], Any]] = {
-        "Orchestrator": lambda: OrchestratorStrategyAdapter(config=orch_cfg),
+        "Orchestrator": lambda: FullDayOrchestrator(bar_data),
         "PairsTrading": lambda: PairsStrategyAdapter(),
         "PureMomentum": lambda: MomentumStrategyAdapter(
             MomentumConfig(allow_short=False),
@@ -402,26 +405,23 @@ def _make_adapters(names: List[str]) -> List[Any]:
         "CrossAssetDivergence": lambda: CrossAssetDivergenceAdapter(),
         "FlowPressure": lambda: FlowPressureAdapter(),
     }
-    adapters: List[Any] = []
-    for n in names:
-        factory = registry.get(n)
-        if factory is None:
-            logger.warning("Unknown adapter name: %s -- skipping", n)
-            continue
-        try:
-            adapters.append(factory())
-        except Exception as exc:
-            logger.warning("Failed to create adapter %s: %s", n, exc)
-    return adapters
+    return [registry[name]() for name in names]
 
 
 def build_controller_and_runner(
     strategy_names: List[str],
+    bar_data: Dict[str, List[BarObject]],
     entropy_filter: bool = False,
     symbols: List[str] = None,
     initial_capital: float = INITIAL_CAPITAL,
+    start_date: Optional[date] = None,
 ) -> Tuple[MultiStrategyController, MultiStrategyBacktestRunner]:
-    """Build a fresh controller + runner for the given strategy set."""
+    """
+    Build a fresh controller + runner for the given strategy set.
+
+    bar_data only tells which days are complete. Bars before start_date warm the
+    strategies up.
+    """
     if symbols is None:
         symbols = TRADING_SYMBOLS
 
@@ -448,15 +448,16 @@ def build_controller_and_runner(
         },
     )
     controller = MultiStrategyController(cfg)
-    for adapter in _make_adapters(strategy_names):
+    for adapter in _make_adapters(strategy_names, bar_data):
         controller.register(adapter)
 
     bt_cfg = MultiStrategyBacktestConfig(
         initial_capital=initial_capital,
         symbols=symbols,
+        start_date=start_date,
         risk_free_rate=RISK_FREE_RATE,
-        signal_interval_bars=156,  # ~hourly (78 bars/day × 11 symbols ÷ ~5.5 signals/day)
-        intraday_vol_threshold=0.15,  # only intraday signals when ann vol > 15%
+        bar_minutes=5,
+        signal_interval_bars=1,    # ask the strategies every five minutes
         max_gross_exposure=1.5,    # match controller's 150% limit
         trailing_stop_pct=0.0,     # disabled (tested 10-15%, hurt all periods)
         min_commission=0.35,
@@ -488,20 +489,10 @@ def total_return_from_daily(daily_returns: np.ndarray) -> float:
     return float(np.prod(1 + daily_returns) - 1)
 
 
-def annualized_return_from_daily(daily_returns: np.ndarray) -> float:
-    if len(daily_returns) < 2:
-        return 0.0
-    total = np.prod(1 + daily_returns)
-    n_years = len(daily_returns) / 252
-    if n_years < 1 / 252:
-        return 0.0
-    return float(total ** (1 / n_years) - 1)
-
-
 def max_drawdown_from_daily(daily_returns: np.ndarray) -> float:
     if len(daily_returns) == 0:
         return 0.0
-    equity = np.cumprod(1 + daily_returns)
+    equity = np.cumprod([1, *(1 + daily_returns)])
     peak = np.maximum.accumulate(equity)
     dd = (peak - equity) / np.where(peak > 0, peak, 1)
     return float(np.max(dd))
@@ -581,7 +572,7 @@ def run_walk_forward(
     print(f"\n{'='*70}")
     print(f"  WALK-FORWARD ANALYSIS  (parallel, {_MAX_WORKERS} workers)")
     print(f"  IS window: ~{IS_WINDOW_DAYS} trading days ({IS_WINDOW_DAYS//252} years)")
-    print(f"  OOS step:  ~{OOS_STEP_DAYS} trading days ({OOS_STEP_DAYS//252*6} months)")
+    print(f"  OOS step:  ~{OOS_STEP_DAYS} trading days ({OOS_STEP_DAYS * 12 // 252} months)")
     print(f"  Total bars: {total_bars:,}")
     print(f"{'='*70}")
 
@@ -802,7 +793,7 @@ def run_full_period(
     print(f"  FULL-PERIOD BACKTEST (Combo B)")
     print(f"{'='*70}")
 
-    _, runner = build_controller_and_runner(COMBO_B_STRATEGIES)
+    _, runner = build_controller_and_runner(COMBO_B_STRATEGIES, bar_data)
 
     def progress(pct: float, msg: str) -> None:
         bar_len = 40
@@ -820,6 +811,47 @@ def run_full_period(
     print(f"  Closing Trades: {result.total_trades}")
 
     return result
+
+
+# =========================================================================
+# What the result rests on
+# =========================================================================
+
+def _run_alone(name: str) -> MultiStrategyBacktestResults:
+    """Run one strategy without the others on the full 10-year dataset."""
+    _, runner = build_controller_and_runner([name], _SHARED_BAR_DATA)
+    return runner.run(_SHARED_BAR_DATA)
+
+
+def run_comparisons(
+    bar_data: Dict[str, List[BarObject]], full_result: MultiStrategyBacktestResults,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compare the result with each strategy alone, with SPY, and with no strategy at all.
+
+    Without a strategy, the share of the account that was invested on average always
+    stays in equal parts of the stocks, or in SPY. It is mixed anew every day and pays
+    no costs.
+    """
+    with ProcessPoolExecutor(max_workers=_MAX_WORKERS, mp_context=_MP_CONTEXT) as pool:
+        alone = list(pool.map(_run_alone, COMBO_B_STRATEGIES))
+    stocks = [spy_returns_at(bar_data[sym], full_result.timestamps) for sym in TRADING_SYMBOLS]
+    spy = spy_returns_at(bar_data["SPY"], full_result.timestamps)
+    returns = {
+        "All strategies": np.array(full_result.daily_returns),
+        **{f"Only {name}": np.array(run.daily_returns) for name, run in zip(COMBO_B_STRATEGIES, alone)},
+        "No strategy": full_result.average_invested * np.mean(stocks, axis=0),
+        "Same share in SPY": full_result.average_invested * spy,
+        "Only SPY": spy,
+    }
+    return {
+        name: {
+            "total_return": total_return_from_daily(r),
+            "sharpe_ratio": sharpe_from_daily(r),
+            "max_drawdown": max_drawdown_from_daily(r),
+        }
+        for name, r in returns.items()
+    }
 
 
 # =========================================================================
@@ -968,22 +1000,6 @@ def compute_yearly_returns(
     return result
 
 
-def compute_yearly_spy_returns(
-    spy_daily: np.ndarray,
-    spy_dates: List[date],
-) -> Dict[int, float]:
-    """Compute SPY annual returns for alpha comparison."""
-    yearly: Dict[int, List[float]] = defaultdict(list)
-    for i, dr in enumerate(spy_daily):
-        if i < len(spy_dates):
-            yearly[spy_dates[i].year].append(dr)
-
-    result: Dict[int, float] = {}
-    for year, rets in sorted(yearly.items()):
-        result[year] = float(np.prod(1 + np.array(rets)) - 1)
-    return result
-
-
 # =========================================================================
 # Deflated Sharpe Ratio
 # =========================================================================
@@ -1017,12 +1033,13 @@ def compute_deflated_sharpe(
 
 def generate_text_report(
     full_result: MultiStrategyBacktestResults,
+    comparisons: Dict[str, Dict[str, float]],
     hard_split: HardSplitResults,
     wf_windows: List[WFWindowResult],
     regime_results: List[RegimeResult],
-    spy_daily: np.ndarray,
-    spy_dates: List[date],
+    spy_returns: np.ndarray,
     coverage: Dict[str, Dict],
+    short_days: Set[date],
     benchmark_metrics: Dict[str, float],
     dsr_value: float,
     dsr_pval: float,
@@ -1034,6 +1051,8 @@ def generate_text_report(
     """Build the full enterprise text report."""
     lines: List[str] = []
     W = 100
+    run_up = "The strategies see up to 14 months of earlier prices first."
+    seen = "The stocks were picked when all of these prices were known, so this isn't a test on unseen data."
 
     def sep(char: str = "=") -> str:
         return char * W
@@ -1052,7 +1071,7 @@ def generate_text_report(
     lines.append(sep("#"))
     lines.append(f"#  10-YEAR BACKTEST REPORT")
     lines.append(f"#  Combo B: {len(COMBO_B_STRATEGIES)} strategies")
-    lines.append(f"#  {START_DATE} to {END_DATE}")
+    lines.append(f"#  {coverage['SPY']['first_date']} to {coverage['SPY']['last_date']}")
     lines.append(sep("#"))
     lines.append(f"  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"  Runtime:   {total_elapsed/3600:.1f} hours ({total_elapsed:.0f}s)")
@@ -1060,11 +1079,13 @@ def generate_text_report(
     lines.append(f"  Trading Symbols: {', '.join(TRADING_SYMBOLS)}")
     lines.append(f"  Reference Symbols: {', '.join(REFERENCE_SYMBOLS)}")
     lines.append(f"  Initial Capital: ${INITIAL_CAPITAL:,.0f}")
-    lines.append(f"  Risk-Free Rate: {RISK_FREE_RATE*100:.1f}%")
+    lines.append("  Interest: cash earns none here, so the Sharpe ratios subtract none, for SPY either.")
     lines.append("")
-    lines.append("  KNOWN MISTAKE: This test runs at the wrong pace, so don't rely on the result. PairsTrading,")
-    lines.append("  PureMomentum, CrossAssetDivergence and FlowPressure were written for one price a day and get one")
-    lines.append("  every five minutes. The Orchestrator sells everything at 15:55, but is never asked after 15:20.")
+    lines.append("  The strategies are asked every five minutes, and their orders fill at the next bar's open.")
+    lines.append("  PairsTrading, PureMomentum, CrossAssetDivergence and FlowPressure use one price a day, the one at 09:35.")
+    lines.append(f"  The Orchestrator sells everything at 15:55. It doesn't trade on the {len(short_days)} days whose prices stop earlier.")
+    lines.append("  The account is valued once a day, at 09:35. So a year here runs from 09:35 on the last trading day of the year before")
+    lines.append("  to 09:35 on its own last trading day, for SPY too. That's why SPY's years differ a little from the usual ones.")
 
     # ── Section 1: Executive Summary ──────────────────────────────────
     heading(1, "EXECUTIVE SUMMARY")
@@ -1083,14 +1104,14 @@ def generate_text_report(
     lines.append(f"  Win Rate:                {fr.win_rate * 100:.1f}%  (of the closing trades)")
     lines.append(f"  Profit Factor:           {fr.profit_factor:.3f}")
 
-    spy_total = total_return_from_daily(spy_daily) if len(spy_daily) > 0 else 0
+    spy_total = total_return_from_daily(spy_returns)
     lines.append(f"  SPY Total Return (B&H):  {spy_total * 100:+.2f}%  (without dividends)")
-    lines.append(f"  Alpha vs SPY (annual):   {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%")
+    lines.append(f"  Alpha vs SPY (annual):   {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%  (the return beyond beta times SPY's)")
     lines.append(f"  Beta:                    {benchmark_metrics.get('beta', 0):.3f}")
 
     if hard_split.oos_result:
         lines.append(f"  OOS Sharpe (2023-2026):  {hard_split.oos_result.sharpe_ratio:+.3f}")
-    lines.append(f"  Deflated Sharpe Ratio:   {dsr_value:.3f}  (has to be above 0.95)")
+    lines.append(f"  Deflated Sharpe Ratio:   {dsr_value:.3f}  (at most, see section 11. It has to be above 0.95)")
 
     # ── Section 2: Data Coverage Table ────────────────────────────────
     heading(2, "DATA COVERAGE TABLE")
@@ -1106,11 +1127,13 @@ def generate_text_report(
             )
         else:
             lines.append(f"  {sym:<8} {'N/A':<14} {'N/A':<14} {'0':>12} {'0.0':>9}%")
-    lines.append(f"\n  Coverage: bars / ({BARS_PER_DAY} bars for every day with prices). Half days lower it a little.")
+    wednesdays = sum(day.weekday() == 2 for day in short_days)
+    lines.append(f"\n  Coverage: bars / ({BARS_PER_DAY} bars for every day with prices). "
+                 f"On {len(short_days)} days the prices stop before 15:55, {wednesdays} of them Wednesdays.")
 
     # ── Section 3: Hard IS/OOS Results ────────────────────────────────
     heading(3, "HARD IN-SAMPLE / OUT-OF-SAMPLE RESULTS")
-    lines.append(f"  Two separate runs. Each starts with ${INITIAL_CAPITAL:,.0f} in cash.")
+    lines.append(f"  Two separate runs. Each starts with ${INITIAL_CAPITAL:,.0f} in cash. {run_up}")
     if hard_split.is_result and hard_split.oos_result:
         is_r = hard_split.is_result
         oos_r = hard_split.oos_result
@@ -1155,6 +1178,7 @@ def generate_text_report(
             lines.append("  Assessment: ACCEPTABLE -- OOS retains >50% of IS edge")
         else:
             lines.append("  Assessment: DEGRADED -- significant overfitting risk")
+        lines.append(f"  {seen}")
     else:
         lines.append("  Hard split failed -- one or both periods produced no results.")
 
@@ -1162,6 +1186,7 @@ def generate_text_report(
     heading(4, "WALK-FORWARD RESULTS TABLE")
     valid_windows = [w for w in wf_windows if w.error is None]
     lines.append(f"  Every IS and OOS period is a run of its own that starts with ${INITIAL_CAPITAL:,.0f} in cash.")
+    lines.append(f"  {run_up}")
     lines.append("  Full SR is the Sharpe ratio of the ten-year run (section 1) on the same OOS dates.")
     lines.append("")
     lines.append(f"  {'Win':>4} {'IS Period':<25} {'OOS Period':<25} "
@@ -1212,6 +1237,7 @@ def generate_text_report(
             lines.append("  Assessment: ROBUST -- avg OOS/IS ratio above 0.5")
         else:
             lines.append("  Assessment: MARGINAL -- avg OOS/IS ratio below 0.5")
+        lines.append(f"  {seen}")
     else:
         lines.append("  No valid walk-forward windows.")
 
@@ -1253,9 +1279,20 @@ def generate_text_report(
         lines.append(f"  {name:<30} {attr.n_signals:>10,} {pct:>15.1f}%")
     lines.append(f"  {'TOTAL':<30} {total_signals:>10,} {'100.0':>15}%")
 
+    subheading("What the result rests on")
+    lines.append(f"  {'The same ten years with':<30} {'Return':>10} {'Sharpe':>8} {'Max DD':>8}")
+    lines.append("  " + "-" * (W - 4))
+    for name, m in comparisons.items():
+        lines.append(f"  {name:<30} {m['total_return'] * 100:>+9.2f}% {m['sharpe_ratio']:>+8.3f} {m['max_drawdown'] * 100:>7.2f}%")
+    lines.append("")
+    lines.append(f"  On average {fr.average_invested * 100:.1f}% of the account was in stocks. What was sold short is subtracted.")
+    lines.append("  'No strategy' always keeps that share in equal parts of the stocks, 'Same share in SPY' keeps it in SPY.")
+    lines.append("  Both are mixed anew every day and pay no costs.")
+    lines.append("  Whoever picks the best row now picks the winner afterwards, and has tried more setups than section 11 counts.")
+
     # ── Section 8: Market Regime Breakdown ────────────────────────────
     heading(8, "MARKET REGIME BREAKDOWN")
-    lines.append(f"  Every period is a run of its own that starts with ${INITIAL_CAPITAL:,.0f} in cash.")
+    lines.append(f"  Every period is a run of its own that starts with ${INITIAL_CAPITAL:,.0f} in cash. {run_up}")
     lines.append("")
     lines.append(f"  {'Regime':<38} {'Sharpe':>8} {'Return':>10} {'Ann Ret':>10} "
                  f"{'Max DD':>8} {'Vol':>8} {'Trades':>8}")
@@ -1277,8 +1314,8 @@ def generate_text_report(
     subheading("Full Period")
     lines.append(f"  SPY Total Return:    {spy_total * 100:+.2f}%  (without dividends)")
     lines.append(f"  Algo Total Return:   {fr.total_return * 100:+.2f}%")
-    lines.append(f"  Alpha (total):       {(fr.total_return - spy_total) * 100:+.2f}%")
-    lines.append(f"  Alpha (annualized):  {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%")
+    lines.append(f"  Alpha (total):       {(fr.total_return - spy_total) * 100:+.2f}%  (the difference)")
+    lines.append(f"  Alpha (annualized):  {benchmark_metrics.get('alpha_annual', 0) * 100:+.2f}%  (the return beyond beta times SPY's)")
 
     subheading("Per-Year Alpha Table")
     lines.append(f"  {'Year':>6} {'Algo Return':>14} {'SPY Return':>14} {'Alpha':>10}")
@@ -1315,7 +1352,7 @@ def generate_text_report(
     lines.append(f"  Observed Sharpe Ratio:       {fr.sharpe_ratio:+.3f}")
     lines.append(f"  Number of trials tested:     {SETUPS_TRIED} (at least this many setups were tried before keeping this one)")
     lines.append(f"  Number of daily observations:{n_daily_obs}")
-    lines.append(f"  Deflated Sharpe Ratio:       {dsr_value:.3f}  (has to be above 0.95)")
+    lines.append(f"  Deflated Sharpe Ratio:       {dsr_value:.3f}  (at most, because more tries lower it. It has to be above 0.95)")
     lines.append(f"  DSR p-value:                 {dsr_pval:.4f}")
     if dsr_pval < 0.05:
         lines.append("  Conclusion: SIGNIFICANT at 5% level -- low overfitting risk")
@@ -1332,7 +1369,7 @@ def generate_text_report(
         lines.append(f"\n  t-test on daily excess returns:")
         lines.append(f"    t-statistic: {t_stat:.3f}")
         lines.append(f"    p-value:     {t_pval:.6f}")
-        lines.append(f"    Significant at 5%: {'YES' if t_pval < 0.05 else 'NO'}")
+        lines.append(f"    Significant at 5%: {'YES' if t_pval < 0.05 else 'NO'}  (as if this had been the only setup)")
 
     # ── Section 12: Monthly Return Heatmap ────────────────────────────
     heading(12, "MONTHLY RETURN HEATMAP")
@@ -1397,12 +1434,12 @@ def generate_text_report(
         "7. FILL ASSUMPTIONS: All orders are assumed filled at the simulated price. "
         "In reality, limit orders may not fill and market orders may experience "
         "adverse selection.",
-        "8. SINGLE COMBO TESTED: Only Combo B is run here. Picking it out of several "
+        "8. SINGLE COMBO TESTED: Only Combo B and its parts are run here. Picking it out of several "
         "setups introduces selection bias (partially addressed by DSR).",
         "9. REGIME DEFINITIONS ARE EX-POST: The regime date ranges were defined with "
         "hindsight. A live system would need to detect regimes in real-time.",
-        "10. RISK-FREE RATE ASSUMPTION: A constant 4.5% Rf is used across all 10 years. "
-        "In reality, the Rf varied from ~0% (2016-2021) to ~5% (2023-2024).",
+        "10. NO INTEREST: Cash earns nothing here, so the Sharpe ratios of the strategies and "
+        "of SPY subtract nothing. A real account earns interest on the cash it doesn't use.",
         "11. DATA QUALITY: 5-minute bar data from IBKR may have gaps, corporate action "
         "artifacts, or timestamp inconsistencies.",
         "12. STRATEGY PARAMETER STATIONARITY: Strategy parameters are held constant for "
@@ -1427,6 +1464,7 @@ def generate_text_report(
 
 def generate_json_report(
     full_result: MultiStrategyBacktestResults,
+    comparisons: Dict[str, Dict[str, float]],
     hard_split: HardSplitResults,
     wf_windows: List[WFWindowResult],
     regime_results: List[RegimeResult],
@@ -1478,7 +1516,9 @@ def generate_json_report(
             "var_95": fr.var_95,
             "cvar_95": fr.cvar_95,
             "annual_turnover": fr.annual_turnover,
+            "average_invested": fr.average_invested,
         },
+        "comparisons": comparisons,
         "benchmark_metrics": benchmark_metrics,
         "statistical_validation": {
             "deflated_sharpe": dsr_value,
@@ -1657,33 +1697,29 @@ def main() -> None:
     global _SHARED_BAR_DATA
     _SHARED_BAR_DATA = bar_data
 
-    # ── Step 2: Extract SPY benchmark returns ─────────────────────────
-    print(f"[Step 2/7] Extracting SPY daily returns for benchmark ...")
-    spy_daily, spy_dates = extract_spy_daily_returns(bar_data)
-    print(f"  SPY: {len(spy_daily)} daily returns "
-          f"({spy_dates[0] if spy_dates else 'N/A'} to {spy_dates[-1] if spy_dates else 'N/A'})")
-    spy_total_ret = total_return_from_daily(spy_daily) if len(spy_daily) > 0 else 0
-    spy_ann_ret = annualized_return_from_daily(spy_daily) if len(spy_daily) > 0 else 0
-    print(f"  SPY total return: {spy_total_ret * 100:+.2f}%")
-    print(f"  SPY annualized return: {spy_ann_ret * 100:+.2f}%\n")
-
-    # ── Step 3: Walk-forward analysis ─────────────────────────────────
-    print(f"[Step 3/7] Running walk-forward analysis ...")
+    # ── Step 2: Walk-forward analysis ─────────────────────────────────
+    print(f"[Step 2/7] Running walk-forward analysis ...")
     t0 = time.time()
     wf_windows = run_walk_forward(bar_data)
     print(f"  Walk-forward took {time.time() - t0:.1f}s\n")
 
-    # ── Step 4: Hard IS/OOS split ─────────────────────────────────────
-    print(f"[Step 4/7] Running hard IS/OOS split ...")
+    # ── Step 3: Hard IS/OOS split ─────────────────────────────────────
+    print(f"[Step 3/7] Running hard IS/OOS split ...")
     t0 = time.time()
     hard_split = run_hard_split(bar_data)
     print(f"  Hard split took {time.time() - t0:.1f}s\n")
 
-    # ── Step 5: Full-period backtest ──────────────────────────────────
-    print(f"[Step 5/7] Running full-period backtest ...")
+    # ── Step 4: Full-period backtest ──────────────────────────────────
+    print(f"[Step 4/7] Running full-period backtest ...")
     t0 = time.time()
     full_result = run_full_period(bar_data)
     print(f"  Full-period backtest took {time.time() - t0:.1f}s\n")
+
+    # ── Step 5: Each strategy alone, and no strategy ──────────────────
+    print(f"[Step 5/7] Running each strategy alone ...")
+    t0 = time.time()
+    comparisons = run_comparisons(bar_data, full_result)
+    print(f"  The strategies alone took {time.time() - t0:.1f}s\n")
 
     # ── Step 6: Market regime breakdown ───────────────────────────────
     print(f"[Step 6/7] Running market regime breakdown ...")
@@ -1695,10 +1731,8 @@ def main() -> None:
     print(f"[Step 7/7] Computing derived metrics and generating reports ...")
 
     # Benchmark metrics (alpha, beta, IR, correlation)
-    benchmark_metrics = compute_benchmark_metrics(
-        np.array(full_result.daily_returns),
-        spy_returns_at(bar_data["SPY"], full_result.timestamps),
-    )
+    spy_returns = spy_returns_at(bar_data["SPY"], full_result.timestamps)
+    benchmark_metrics = compute_benchmark_metrics(np.array(full_result.daily_returns), spy_returns)
     add_full_run_sharpes(wf_windows, full_result.daily_returns, full_result.timestamps)
 
     # Deflated Sharpe Ratio
@@ -1713,19 +1747,20 @@ def main() -> None:
     # Monthly and yearly returns
     monthly_returns = compute_monthly_returns(full_result.daily_returns, full_result.timestamps)
     yearly_returns = compute_yearly_returns(full_result.daily_returns, full_result.timestamps)
-    yearly_spy = compute_yearly_spy_returns(spy_daily, spy_dates)
+    yearly_spy = compute_yearly_returns(spy_returns, full_result.timestamps)
 
     total_elapsed = time.time() - t_global_start
 
     # ── Generate text report ──────────────────────────────────────────
     report_text = generate_text_report(
         full_result=full_result,
+        comparisons=comparisons,
         hard_split=hard_split,
         wf_windows=wf_windows,
         regime_results=regime_results,
-        spy_daily=spy_daily,
-        spy_dates=spy_dates,
+        spy_returns=spy_returns,
         coverage=coverage,
+        short_days={b.timestamp.date() for b in bar_data["SPY"]} - full_days(bar_data),
         benchmark_metrics=benchmark_metrics,
         dsr_value=dsr_value,
         dsr_pval=dsr_pval,
@@ -1738,6 +1773,7 @@ def main() -> None:
     # ── Generate JSON report ──────────────────────────────────────────
     report_json = generate_json_report(
         full_result=full_result,
+        comparisons=comparisons,
         hard_split=hard_split,
         wf_windows=wf_windows,
         regime_results=regime_results,
