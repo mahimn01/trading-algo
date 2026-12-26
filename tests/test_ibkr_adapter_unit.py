@@ -1,5 +1,7 @@
 import logging
 import unittest
+from dataclasses import replace
+from types import SimpleNamespace
 
 from trading_algo.broker.base import OrderRequest
 from trading_algo.broker.ibkr import IBKRBroker, _Factories
@@ -36,6 +38,7 @@ class _FakeIB:
 
     def qualifyContracts(self, contract):
         self.calls.append(("qualify", contract))
+        contract.conId = hash(tuple(vars(contract).values()))  # the same number for the same contract
         return [contract]
 
     def placeOrder(self, contract, order):
@@ -270,3 +273,24 @@ class TestIBKRAdapterUnit(unittest.TestCase):
         self.assertGreaterEqual(len(place_calls), 2)
         _, _contract, order = place_calls[-1]
         self.assertEqual(order.orderId, int(res.order_id))
+
+    def test_a_change_stays_on_its_contract(self) -> None:
+        """All checks looked at the stock that the change named, but it went out for the stock of the old order."""
+        broker = self._make_broker()
+        order = OrderRequest(
+            instrument=InstrumentSpec(kind="STK", symbol="AAPL"), side="BUY", quantity=1, order_type="LMT", limit_price=100)
+        order_id = broker.place_order(order).order_id
+        for other in ({"symbol": "MSFT"}, {"currency": "CAD"}):
+            with self.assertRaisesRegex(ValueError, "another contract"):
+                broker.modify_order(order_id, replace(order, instrument=replace(order.instrument, **other)))
+        self.assertEqual([name for name, *_ in broker._ib.calls].count("placeOrder"), 1)
+
+    def test_positions_come_with_all_terms_of_the_contract(self) -> None:
+        """Without them the risk limits can't see which order closes a position."""
+        broker = self._make_broker()
+        broker._ib.positions = lambda: [SimpleNamespace(account="DU12345", position=-2.0, avgCost=150.0, contract=SimpleNamespace(
+            secType="OPT", symbol="AAPL", exchange="", currency="CAD", lastTradeDateOrContractMonth="20300118", right="P",
+            strike=95.0, multiplier="10"))]
+        self.assertEqual([position.instrument for position in broker.get_positions()], [InstrumentSpec(
+            kind="OPT", symbol="AAPL", exchange="SMART", currency="CAD", expiry="20300118", right="P", strike=95.0,
+            multiplier="10")])

@@ -44,6 +44,7 @@ import sys
 import time
 import threading
 import warnings
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, time as dt_time
 from typing import Dict, List, Optional, Set
@@ -62,6 +63,7 @@ from trading_algo.config import IBKRConfig, TradingConfig
 from trading_algo.constitution_live import check_loop_order
 from trading_algo.halt import is_halted
 from trading_algo.instruments import InstrumentSpec
+from trading_algo.market_rules import is_half_day
 from trading_algo.orchestrator import (
     Orchestrator,
     OrchestratorSignal,
@@ -729,7 +731,8 @@ Examples:
 Without --dry-run it places orders on the paper account. That needs TRADING_LIVE_ENABLED=true.
         """
     )
-    parser.add_argument("--symbols", nargs="*", help="Specific symbols to trade (skips scanning)")
+    parser.add_argument("--symbols", nargs="*", help="Specific symbols to trade (skips scanning). "
+                        "With --multi-strategy it sells what it holds of any other")
     parser.add_argument("--top", type=int, default=5, help="Number of top movers to trade (default: 5)")
     parser.add_argument("--duration", type=int, help="Duration in seconds")
     parser.add_argument("--interval", type=int, default=30, help="Update interval in seconds (default: 30)")
@@ -1139,10 +1142,12 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
         OvernightReturnsAdapter,
     )
     from trading_algo.multi_strategy.controller import StrategyAllocation
+    from trading_algo.multi_strategy.live import LivePortfolio, load_bars
+    from trading_algo.quant_core.strategies.pure_momentum import MomentumConfig
 
     print("=" * 70)
     print("MULTI-STRATEGY PORTFOLIO CONTROLLER")
-    print("7-Strategy Ensemble with Vol Management")
+    print("7-Strategy Ensemble")
     print("=" * 70)
     print()
     print("Strategies:")
@@ -1198,7 +1203,7 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
             "ShortTermReversal": StrategyAllocation(weight=0.10, max_positions=10),
             "OvernightReturns": StrategyAllocation(weight=0.10, max_positions=5),
         },
-        enable_vol_management=True,
+        enable_vol_management=False,  # needs the results of 20 days, and this program ends every evening
     )
     controller = MultiStrategyController(controller_config)
     controller.register(orchestrator_adapter)
@@ -1211,18 +1216,11 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
 
     print(f"Controller active with {len(controller.strategies)} strategies")
     print(f"Max gross exposure: {controller_config.max_gross_exposure:.0%}")
-    print(f"Vol management: {'ON' if controller_config.enable_vol_management else 'OFF'}")
     print(f"Dry run: {args.dry_run}")
-    print()
 
-    # Get account value
-    try:
-        account = broker.get_account_snapshot()
-        account_value = account.values.get('NetLiquidation', 100_000)
-        print(f"Account Value: ${account_value:,.2f}")
-    except Exception as e:
-        account_value = 100_000
-        print(f"Could not get account value: {e}")
+    portfolio = LivePortfolio(broker, cfg, max_dollars=args.max_position, dry_run=args.dry_run)
+    print(f"Account: {portfolio.account}. The shares this program bought are listed in {portfolio.file}")
+    print()
 
     # Determine symbols
     if args.symbols:
@@ -1236,30 +1234,46 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
                 trading_symbols = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"][:args.top]
         except Exception:
             trading_symbols = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"][:args.top]
+        # Otherwise a stock would be sold only because the scanner names other ones today
+        trading_symbols += [s for s in portfolio.holdings if s not in trading_symbols]
 
     reference_assets = list(set(CORE_REFERENCE_ASSETS + get_sector_etfs_for_symbols(trading_symbols)))
     all_symbols = list(set(trading_symbols + reference_assets))
     print(f"Trading: {', '.join(trading_symbols)}")
     print(f"Reference: {', '.join(reference_assets)}")
 
+    prices: Dict[str, float] = {}
+    last_bar: Dict[str, datetime] = {}
+
+    def feed(bars: list) -> None:
+        """Give the strategies the bars they haven't seen. The newest one waits until it is finished."""
+        now = datetime.now()
+        for start, symbol, bar in bars:
+            if last_bar.get(symbol, datetime.min) < start <= now - timedelta(minutes=5):
+                controller.update(symbol, start, bar.open, bar.high, bar.low, bar.close, bar.volume or 0)
+                last_bar[symbol], prices[symbol] = start, bar.close
+
     # Warm up all strategies with historical data
     print("\nWarming up all strategies...")
-    for i, symbol in enumerate(all_symbols):
-        try:
-            instrument = InstrumentSpec(kind="STK", symbol=symbol, exchange="SMART", currency="USD")
-            bars = broker.get_historical_bars(
-                instrument, duration="2 D", bar_size="5 mins",
-                what_to_show="TRADES", use_rth=True,
-            )
-            print(f"  [{i+1}/{len(all_symbols)}] {symbol}: {len(bars)} bars")
-            for bar in bars:
-                ts = datetime.fromtimestamp(bar.timestamp_epoch_s)
-                controller.update(symbol, ts, bar.open, bar.high, bar.low, bar.close, bar.volume or 0)
-        except Exception as e:
-            print(f"  Warning: Could not warm up {symbol}: {e}")
-        time.sleep(0.5)
+    five_minutes = load_bars(broker, all_symbols, "2 W", "5 mins")
+    days = load_bars(broker, all_symbols, "2 Y", "1 day")
+    first_day = five_minutes[0][0].date() if five_minutes else datetime.now().date()
+    # These four count in days and look back up to a year. The first three take one price a day,
+    # shortly after the open, so that is what they get for the days before the 5-minute bars.
+    for start, symbol, bar in days:
+        if start.date() < first_day:
+            for adapter in (pairs_adapter, momentum_adapter, reversal_adapter):
+                adapter.update(symbol, start, bar.open, bar.open, bar.open, bar.open, bar.volume or 0)
+            overnight_adapter.update(symbol, start, bar.open, bar.high, bar.low, bar.close, bar.volume or 0)
+    feed(five_minutes)
 
     print("Warmup complete!")
+    # With too few old prices a strategy wouldn't name a stock, and then its shares would be sold.
+    # Momentum looks back the furthest.
+    old_prices = Counter(symbol for _, symbol, _ in days)
+    unjudged = {s for s in trading_symbols if s not in prices or old_prices[s] < MomentumConfig().trend_ma}
+    if unjudged:
+        print(f"Not traded today, because there are too few old prices: {', '.join(sorted(unjudged))}")
     active = [s.name for s in controller.active_strategies]
     print(f"Active strategies: {', '.join(active) if active else 'none yet (still warming up)'}")
 
@@ -1269,9 +1283,9 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
     print("=" * 70)
 
     running = True
-    last_bar_time: Dict[str, datetime] = {}
+    close = dt_time(13) if is_half_day(datetime.now().date()) else dt_time(16)
+    decided_at = None
     signals_generated = 0
-    trades_executed = 0
 
     def signal_handler(sig, frame):
         nonlocal running
@@ -1281,43 +1295,41 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
+    def wait() -> None:
+        for _ in range(args.interval):
+            if not running:
+                break
+            time.sleep(1)
+
     try:
         while running:
-            now = datetime.now().time()
-            if now >= dt_time(16, 5):
+            now = datetime.now()
+            if now.time() >= dt_time(close.hour, 5):
                 print("\nMarket closed.")
                 break
 
-            # Update all symbols
-            for symbol in all_symbols:
-                try:
-                    instrument = InstrumentSpec(kind="STK", symbol=symbol, exchange="SMART", currency="USD")
-                    bars = broker.get_historical_bars(
-                        instrument, duration="1800 S", bar_size="5 mins",
-                        what_to_show="TRADES", use_rth=True,
-                    )
-                    if not bars:
-                        continue
-                    for bar in bars:
-                        ts = datetime.fromtimestamp(bar.timestamp_epoch_s)
-                        if symbol in last_bar_time and ts <= last_bar_time[symbol]:
-                            continue
-                        controller.update(symbol, ts, bar.open, bar.high, bar.low, bar.close, bar.volume or 0)
-                        last_bar_time[symbol] = ts
-                except Exception as e:
-                    if "pacing" not in str(e).lower():
-                        print(f"  Error updating {symbol}: {e}")
+            feed(load_bars(broker, all_symbols, "1 D", "5 mins"))
+            bar_end = max(last_bar.values(), default=datetime.min) + timedelta(minutes=5)
+            account_value = broker.get_account_snapshot().values.get("NetLiquidation")
+            if not account_value:
+                # Without a connection the account also seems to be empty, so don't look at it
+                print("  The account value is missing, so nothing is done in this round")
+                wait()
+                continue
 
-            # Generate signals. The strategies record a trade when they signal one,
-            # even if the order is refused, so a halt has to stop them here.
-            ts_now = datetime.now()
-            if is_halted():
+            # The strategies record a trade when they signal one, even if the order
+            # is refused, so a halt has to stop them here.
+            halted = is_halted()
+            if halted:
                 print("  Trading is halted, so no signals")
-                signals = []
-            else:
-                signals = controller.generate_signals(trading_symbols, ts_now, account_value)
-
-            if signals:
+            elif bar_end != decided_at and bar_end.date() == now.date() and bar_end.time() < close:
+                # One decision for each new bar, at the time it ends, as in the backtest
+                decided_at = bar_end
+                controller.update_portfolio_state(
+                    account_value, portfolio.weights(account_value, prices),
+                    portfolio.day_result(account_value, now.date()))
+                signals = controller.generate_signals(
+                    [s for s in trading_symbols if s not in unjudged], bar_end, account_value)
                 for sig in signals:
                     if sig.is_entry:
                         action = "LONG" if sig.direction > 0 else "SHORT"
@@ -1326,50 +1338,40 @@ def _run_multi_strategy(args: argparse.Namespace, cfg: TradingConfig) -> None:
                         if sig.stop_loss:
                             print(f"    Stop: ${sig.stop_loss:.2f}  Target: ${sig.take_profit:.2f}" if sig.take_profit else f"    Stop: ${sig.stop_loss:.2f}")
                         signals_generated += 1
+                    else:
+                        print(f"\n>>> EXIT {sig.symbol} | {sig.strategy_name}")
+                # After a restart nobody knows which strategy bought a stock. It may be the one that can't decide.
+                stay = portfolio.holdings if controller.undecided else unjudged | controller.asked_for
+                portfolio.follow(signals, account_value, prices, stay)
 
-                        if not args.dry_run:
-                            # Execute the signal
-                            try:
-                                price = sig.entry_price or 0
-                                if price > 0:
-                                    position_value = account_value * sig.target_weight
-                                    position_value = min(position_value, args.max_position)
-                                    quantity = int(position_value / price)
-                                    if quantity > 0:
-                                        inst = InstrumentSpec(kind="STK", symbol=sig.symbol, exchange="SMART", currency="USD")
-                                        side = "BUY" if sig.direction > 0 else "SELL"
-                                        order = OrderRequest(instrument=inst, side=side, quantity=quantity, order_type="MKT", tif="DAY")
-                                        # No exit to state, because this mode never sends a closing order
-                                        result = broker.place_order(check_loop_order(broker, order, cfg))
-                                        trades_executed += 1
-                                        print(f"    Executed: {quantity} shares, Order ID: {result.order_id}")
-                            except Exception as e:
-                                print(f"    Execution error: {e}")
-                    elif sig.is_exit:
-                        print(f"    EXIT {sig.symbol} | {sig.strategy_name}")
+            if halted or now.time() >= close:
+                portfolio.look()
+            else:
+                portfolio.trade()
 
             # Status
             active_strats = [s.name for s in controller.active_strategies]
             status = controller.get_status()
-            print(f"\n[{ts_now.strftime('%H:%M:%S')}] Strategies: {', '.join(active_strats)} | "
-                  f"Signals: {signals_generated} | Trades: {trades_executed} | "
+            print(f"\n[{now.strftime('%H:%M:%S')}] Strategies: {', '.join(active_strats)} | "
+                  f"Signals: {signals_generated} | Orders: {portfolio.orders_sent} | "
                   f"Exposure: {status['gross_exposure']:.1%}")
 
-            # Sleep with early break
-            for _ in range(args.interval):
-                if not running:
-                    break
-                time.sleep(1)
+            wait()
 
     finally:
         print("\n" + "=" * 70)
         print("MULTI-STRATEGY SESSION COMPLETE")
         print("=" * 70)
         print(f"Signals: {signals_generated}")
-        print(f"Trades:  {trades_executed}")
+        print(f"Orders:  {portfolio.orders_sent}")
         status = controller.get_status()
         for name, info in status['strategies'].items():
             print(f"  {name}: {info['state']} | exposure={info['exposure']:.2%}")
+        held = {symbol: own for symbol, own in portfolio.holdings.items() if own.shares or own.order_id}
+        if held:
+            print("Still held. The next start sells what no strategy asks for, except the stocks it leaves alone:")
+            for symbol, own in held.items():
+                print(f"  {symbol}: {own.shares} shares" + (", and an order may still be open" if own.order_id else ""))
         print("=" * 70)
 
         try:

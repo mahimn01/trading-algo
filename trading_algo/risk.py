@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from trading_algo.broker.base import AccountSnapshot, Broker, MarketDataSnapshot, Position
-from trading_algo.instruments import InstrumentSpec, validate_instrument
+from trading_algo.instruments import InstrumentSpec, same_contract, validate_instrument
 from trading_algo.orders import TradeIntent
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,8 @@ class RiskViolation(ValueError):
 
 @dataclass(frozen=True)
 class RiskLimits:
+    """An order that only makes a position smaller skips all of these, except the deny list."""
+
     max_order_quantity: float = 100.0
     max_abs_position_per_symbol: float = 500.0
     max_notional_exposure: float = 250_000.0
@@ -103,11 +105,6 @@ class RiskManager:
 
         if intent.quantity <= 0:
             raise RiskViolation("quantity must be positive")
-        if intent.quantity > self._limits.max_order_quantity:
-            raise RiskViolation(
-                f"order quantity {intent.quantity} exceeds max_order_quantity "
-                f"{self._limits.max_order_quantity}"
-            )
         if intent_inst.symbol in self._limits.symbol_deny_list:
             raise RiskViolation(
                 f"symbol {intent_inst.symbol!r} is in the risk deny-list"
@@ -118,11 +115,23 @@ class RiskManager:
 
         self._update_session_start(account)
 
-        current_qty = _position_for(positions, intent_inst)
         delta = intent.quantity if intent.side.upper() == "BUY" else -intent.quantity
-        resulting_qty = current_qty + delta
+        if _only_closes(delta, intent_inst, positions):
+            # No limit may keep a position open, least of all after a loss
+            self._check_and_count_daily_orders(closes=True)
+            return
 
-        if not self._limits.allow_short and resulting_qty < 0:
+        if intent.quantity > self._limits.max_order_quantity:
+            raise RiskViolation(
+                f"order quantity {intent.quantity} exceeds max_order_quantity "
+                f"{self._limits.max_order_quantity}"
+            )
+        resulting_qty = _position_for(positions, intent_inst) + delta
+
+        # Every other sale of a stock or an option opens a short. The sum for the symbol doesn't show it, because
+        # a call you own hides the sale of a put. Futures still go by the sum: an order may name only the month.
+        short = intent_inst.kind in ("STK", "OPT") or resulting_qty < 0
+        if not self._limits.allow_short and delta < 0 and short:
             raise RiskViolation("order would create a short position (allow_short=false)")
 
         if abs(resulting_qty) > self._limits.max_abs_position_per_symbol:
@@ -277,8 +286,10 @@ class RiskManager:
                 f"{self._limits.max_loss_per_trade:.2f}"
             )
 
-    def _check_and_count_daily_orders(self) -> None:
+    def _check_and_count_daily_orders(self, closes: bool = False) -> None:
         """Increment the daily-order counter (and enforce cap) atomically.
+
+        An order that only closes something is counted, but never refused.
 
         Counter resets at local midnight — we compare the stored ISO date
         against today's. This runs AFTER all other validations so rejected
@@ -291,7 +302,7 @@ class RiskManager:
             if self._orders_today_date != today:
                 self._orders_today_date = today
                 self._orders_today = 0
-            if self._orders_today >= int(self._limits.max_orders_per_day):
+            if not closes and self._orders_today >= int(self._limits.max_orders_per_day):
                 raise RiskViolation(
                     f"max_orders_per_day {self._limits.max_orders_per_day} reached "
                     f"for {today}"
@@ -315,6 +326,15 @@ def _position_for(positions: list[Position], instrument: InstrumentSpec) -> floa
         except Exception:
             continue
     return total
+
+
+def _only_closes(delta: float, instrument: InstrumentSpec, positions: list[Position]) -> bool:
+    """True if one account alone holds enough of exactly this contract, so the order can only make that position smaller."""
+    held: dict[str, float] = {}
+    for pos in positions:
+        if same_contract(pos.instrument, instrument):
+            held[pos.account] = held.get(pos.account, 0.0) + float(pos.quantity)
+    return any(quantity * delta < 0 and abs(quantity) >= abs(delta) for quantity in held.values())
 
 
 def _gross_position_value(account: AccountSnapshot, _positions: list[Position]) -> float | None:

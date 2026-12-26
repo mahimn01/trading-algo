@@ -157,7 +157,7 @@ def test_gate_clean_stock_buy_passes_and_records(tmp_path):
     store = SqliteStore(db)
     broker = _broker(positions=[_pos("IAU", 200, avg_cost=40.0)])
     proposed = _stock_buy(symbol="IWM")
-    spot = lambda sym: {"IWM": 220.0, "IAU": 45.0}.get(sym)
+    spot = lambda stock: {"IWM": 220.0, "IAU": 45.0}.get(stock.symbol)
     v = gate(broker, proposed, store=store, spot_provider=spot)
     assert v.decision == "PASS"
     rec = store.latest_constitution_verdict(proposed.to_key())
@@ -170,7 +170,7 @@ def test_factor_cap_blocks_with_real_enrichment():
     broker = _broker(positions=[_pos("IAU", 600, avg_cost=40.0)])  # 600*40 = 24k
     proposed = ProposedOrderInput(symbol="URA", kind="STK", side="BUY", quantity=200,
                                   account="U1234567", written_exit="exit at -8%")
-    spot = lambda sym: {"IAU": 40.0, "URA": 25.0}.get(sym)  # URA 200*25 = 5k
+    spot = lambda stock: {"IAU": 40.0, "URA": 25.0}.get(stock.symbol)  # URA 200*25 = 5k
     with pytest.raises(ConstitutionViolation, match="C1_factor_cap"):
         gate(broker, proposed, spot_provider=spot)
 
@@ -323,7 +323,7 @@ def test_buy_into_over_cap_factor_still_blocks():
     broker = _broker(positions=[_pos("IAU", 750, avg_cost=40.0)])  # 30k = 60%, breached
     proposed = ProposedOrderInput(symbol="URA", kind="STK", side="BUY", quantity=100,
                                   account="U1234567", written_exit="exit -8%")
-    spot = lambda sym: {"IAU": 40.0, "URA": 25.0}.get(sym)
+    spot = lambda stock: {"IAU": 40.0, "URA": 25.0}.get(stock.symbol)
     with pytest.raises(ConstitutionViolation, match="C1_factor_cap"):
         gate(broker, proposed, spot_provider=spot)
 
@@ -498,7 +498,7 @@ def test_c1_partial_unknown_never_false_blocks():
 
 
 def test_fut_sell_never_closes_long_and_flagged_unsupported():
-    # CG-4(low): FUT cannot be positively matched (no expiry on the view) ->
+    # CG-4(low): FUT cannot be positively matched (the exchange may be missing) ->
     # conservative + the kind is flagged incomplete.
     broker = _broker(positions=[_pos("MES", 1, kind="FUT", expiry="20261218")])
     proposed = ProposedOrderInput(symbol="MES", kind="FUT", side="SELL", quantity=1,

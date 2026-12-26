@@ -91,6 +91,8 @@ def verify_clearance(
     account: str | None = None,
     limit_price: float | None = None,
     order_type: str | None = None,
+    currency: str | None = None,
+    multiplier: str | None = None,
     required: bool,
     max_age_s: float,
     order_ref: str | None = None,
@@ -107,7 +109,7 @@ def verify_clearance(
     key = order_key(
         symbol=symbol, kind=kind, side=side, quantity=quantity, right=right,
         strike=strike, expiry=expiry, account=account, limit_price=limit_price,
-        order_type=order_type,
+        order_type=order_type, currency=currency, multiplier=multiplier,
     )
     _verify_by_key(
         store, key, f"{symbol} {side} {float(quantity):g}",

@@ -17,6 +17,7 @@ import json
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -56,6 +57,21 @@ class TestContractCache:
 
         result = cache.get(instrument)
         assert result is None
+
+    @pytest.mark.parametrize("other", [
+        {"multiplier": "10"}, {"currency": "CAD"}, {"strike": 95.0}, {"right": "C"}, {"expiry": "20310117"}, {"exchange": "CBOE"},
+    ], ids=str)
+    def test_cache_keeps_contracts_apart(self, other: dict[str, object]) -> None:
+        """An order for 10 shares went out as one for 100, because the cache had seen that option before."""
+        from trading_algo.broker.ibkr import ContractCache
+        from trading_algo.instruments import InstrumentSpec
+
+        cache = ContractCache(maxsize=100, ttl=3600.0)
+        put = InstrumentSpec(
+            kind="OPT", symbol="AAPL", currency="USD", expiry="20300118", right="P", strike=90.0, multiplier="100")
+        cache.put(put, Mock())
+        assert cache.get(put) is not None
+        assert cache.get(replace(put, **other)) is None
 
     def test_cache_lru_eviction(self):
         """Test LRU eviction when cache is full."""

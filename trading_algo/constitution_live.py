@@ -116,12 +116,17 @@ def _combined_net_liq_usd(ib: IB, usd_rate) -> float | None:
     return total if seen and total > 0 else None
 
 
+def _key(spec: InstrumentSpec) -> tuple:
+    """Tells contracts apart when looking up their prices. One symbol can be listed in two currencies."""
+    return (spec.kind, spec.symbol.upper(), (spec.currency or "USD").upper(), spec.expiry, (spec.right or "").upper(),
+            spec.strike, spec.multiplier or "100")
+
+
 def _positions_as_base(ib: IB) -> tuple[list, dict]:
     """ib.positions() (all accounts) -> (trading_algo Positions, contract map).
     The map keys each position's OWN qualified-able contract + currency so
     quoting uses the real listing (VFV=TSE/CAD etc.), never a USD guess."""
     from trading_algo.broker.base import Position as BasePosition
-    from trading_algo.instruments import InstrumentSpec
 
     kind_map = {"STK": "STK", "OPT": "OPT", "FUT": "FUT", "CASH": "FX"}
     out: list = []
@@ -130,21 +135,18 @@ def _positions_as_base(ib: IB) -> tuple[list, dict]:
         c = p.contract
         kind = kind_map.get(getattr(c, "secType", ""), getattr(c, "secType", "STK"))
         ccy = (getattr(c, "currency", "") or "USD").upper()
-        sym = c.symbol.upper()
-        expiry = getattr(c, "lastTradeDateOrContractMonth", "") or None
-        right = (getattr(c, "right", "") or "").upper() or None
-        strike = float(c.strike) if getattr(c, "strike", 0) else None
-        if kind == "STK":
-            contract_map[("STK", sym)] = (c, ccy)
-        elif kind == "OPT":
-            contract_map[("OPT", sym, expiry, right, strike)] = (c, ccy)
+        instrument = InstrumentSpec(
+            kind=kind, symbol=c.symbol.upper(), currency=ccy,
+            expiry=getattr(c, "lastTradeDateOrContractMonth", "") or None,
+            right=(getattr(c, "right", "") or "").upper() or None,
+            strike=float(c.strike) if getattr(c, "strike", 0) else None,
+            multiplier=(str(c.multiplier) if getattr(c, "multiplier", "") else None),
+        )
+        if kind in ("STK", "OPT"):
+            contract_map[_key(instrument)] = (c, ccy)
         out.append(BasePosition(
             account=p.account,
-            instrument=InstrumentSpec(
-                kind=kind, symbol=sym, currency=ccy,
-                expiry=expiry, right=right, strike=strike,
-                multiplier=(str(c.multiplier) if getattr(c, "multiplier", "") else None),
-            ),
+            instrument=instrument,
             quantity=float(p.position),
             avg_cost=(float(p.avgCost) if p.avgCost is not None else None),
             timestamp_epoch_s=time.time(),
@@ -175,7 +177,7 @@ def _make_gateway_providers(ib: IB, *, wait: float, contract_map: dict, usd_rate
     from trading_algo.constitution_adapter import OptionGreeks
 
     greeks_cache: dict[tuple, OptionGreeks | None] = {}
-    spot_cache: dict[str, float | None] = {}
+    spot_cache: dict[tuple, float | None] = {}
 
     def _qualified(c) -> Any | None:
         try:
@@ -223,11 +225,11 @@ def _make_gateway_providers(ib: IB, *, wait: float, contract_map: dict, usd_rate
                 break
         for key, t, ccy, q in subs:
             if key[0] == "OPT":
-                greeks_cache[key[1:]] = _harvest_opt(t, ccy)
+                greeks_cache[key] = _harvest_opt(t, ccy)
             else:
                 px = _stk_px(t)
                 r = usd_rate(ccy)
-                spot_cache[key[1]] = px * r if (px is not None and r is not None) else None
+                spot_cache[key] = px * r if (px is not None and r is not None) else None
             try:
                 ib.cancelMktData(q)
             except Exception:
@@ -235,15 +237,13 @@ def _make_gateway_providers(ib: IB, *, wait: float, contract_map: dict, usd_rate
     except Exception:
         pass  # missing entries stay unfetched -> providers fall back / stay None
 
-    def greeks_provider(spec) -> OptionGreeks | None:
-        key = (spec.symbol.upper(), spec.expiry, (spec.right or "").upper(),
-               float(spec.strike) if spec.strike is not None else None)
+    def greeks_provider(spec: InstrumentSpec) -> OptionGreeks | None:
+        key = _key(spec)
         if key in greeks_cache:
             return greeks_cache[key]
         result = None
-        ccy = ((spec.currency or "USD").upper()
-               if getattr(spec, "currency", None) else "USD")
-        q = _qualified(Option(key[0], spec.expiry, key[3], key[2], "SMART", currency=ccy))
+        _, sym, ccy, expiry, right, strike, multiplier = key
+        q = _qualified(Option(sym, expiry, strike, right, "SMART", multiplier=multiplier, currency=ccy))
         if q is not None:
             try:
                 t = ib.reqMktData(q, "", False, False)
@@ -259,12 +259,15 @@ def _make_gateway_providers(ib: IB, *, wait: float, contract_map: dict, usd_rate
         greeks_cache[key] = result
         return result
 
-    def spot_provider(symbol: str) -> float | None:
-        sym = symbol.upper()
-        if sym in spot_cache:
-            return spot_cache[sym]
+    def spot_provider(spec: InstrumentSpec) -> float | None:
+        if spec.kind != "STK":
+            return None  # there may be a stock with the same symbol as a future
+        key = _key(spec)
+        if key in spot_cache:
+            return spot_cache[key]
         px = None
-        q = _qualified(Stock(sym, "SMART", "USD"))
+        _, sym, ccy, *_ = key
+        q = _qualified(Stock(sym, "SMART", ccy))
         if q is not None:
             try:
                 t = ib.reqMktData(q, "", False, False)
@@ -277,8 +280,9 @@ def _make_gateway_providers(ib: IB, *, wait: float, contract_map: dict, usd_rate
                 ib.cancelMktData(q)
             except Exception:
                 px = None
-        spot_cache[sym] = px
-        return px
+        r = usd_rate(ccy)
+        spot_cache[key] = px * r if (px is not None and r is not None) else None
+        return spot_cache[key]
 
     return greeks_provider, spot_provider
 
@@ -322,8 +326,8 @@ def check_loop_order(
         source, greeks_provider = broker, None
         account = order.account or broker.get_account_snapshot().account
 
-        def spot_provider(symbol: str) -> float:
-            return _price_from_snapshot(broker.get_market_data_snapshot(InstrumentSpec(kind="STK", symbol=symbol)))
+        def spot_provider(spec: InstrumentSpec) -> float:
+            return _price_from_snapshot(broker.get_market_data_snapshot(replace(spec, exchange=None)))
     else:
         try:
             account = _resolve_account(ib, order.account)
@@ -346,6 +350,7 @@ def check_loop_order(
             ProposedOrderInput(
                 symbol=inst.symbol, kind=inst.kind, side=order.side, quantity=order.quantity, account=account,
                 right=inst.right, strike=inst.strike, expiry=inst.expiry,
+                currency=inst.currency, multiplier=inst.multiplier,
                 order_type=order.order_type, limit_price=order.limit_price, written_exit=written_exit,
                 losing_put_close_same_underlying_30d=store.recent_losing_put_close(inst.symbol, within_s=30 * 86400),
             ),

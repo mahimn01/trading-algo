@@ -5,11 +5,12 @@ import logging
 import time
 from dataclasses import dataclass
 
-from trading_algo.broker.base import Broker
+from trading_algo.broker.base import Broker, OrderRequest
 from trading_algo.config import TradingConfig
 from trading_algo.constitution_live import check_loop_order
 from trading_algo.market_data import MarketDataClient, MarketDataConfig
 from trading_algo.oms import OrderManager
+from trading_algo.orders import TradeIntent
 from trading_algo.risk import RiskManager
 from trading_algo.llm.config import LLMConfig
 from trading_algo.llm.decision import CancelDecision, ModifyDecision, PlaceDecision, enforce_llm_limits, parse_llm_decisions
@@ -133,21 +134,22 @@ class LLMTrader:
             elif isinstance(d, CancelDecision):
                 self._exec_cancel(d, oms)
 
+    def _check_limits(self, order: OrderRequest, filled: float = 0.0) -> None:
+        """The limits in risk.py, for the part of the order that is still to be traded."""
+        intent = TradeIntent(
+            instrument=order.instrument,
+            side=order.side,
+            quantity=order.quantity - filled,
+            order_type=order.order_type,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            tif=order.tif,
+        )
+        self.risk.validate(intent, self.broker, self.broker.get_market_data_snapshot)
+
     def _exec_place(self, d: PlaceDecision, oms: OrderManager) -> None:
         try:
-            # Reuse risk validation by converting to TradeIntent (place-only).
-            from trading_algo.orders import TradeIntent
-
-            intent = TradeIntent(
-                instrument=d.request.instrument,
-                side=d.request.side,
-                quantity=float(d.request.quantity),
-                order_type=d.request.order_type,
-                limit_price=d.request.limit_price,
-                stop_price=d.request.stop_price,
-                tif=d.request.tif,
-            )
-            self.risk.validate(intent, self.broker, self.broker.get_market_data_snapshot)
+            self._check_limits(d.request)
             res = oms.submit(check_loop_order(self.broker, d.request, self.trading))
             oms.log_action("llm.place", payload=_decision_to_json(d), accepted=(res.status != "DryRun"), reason=res.status)
         except Exception as exc:
@@ -156,6 +158,7 @@ class LLMTrader:
 
     def _exec_modify(self, d: ModifyDecision, oms: OrderManager) -> None:
         try:
+            self._check_limits(d.request, filled=self.broker.get_order_status(d.order_id).filled or 0.0)
             res = oms.modify(d.order_id, check_loop_order(self.broker, d.request, self.trading))
             oms.log_action("llm.modify", payload=_decision_to_json(d), accepted=(res.status != "DryRun"), reason=res.status)
         except Exception as exc:

@@ -122,6 +122,7 @@ class OrderManager:
             symbol=inst.symbol, kind=inst.kind, side=req.side, quantity=req.quantity,
             right=inst.right, strike=inst.strike, expiry=inst.expiry, account=req.account,
             limit_price=req.limit_price, order_type=req.order_type,
+            currency=inst.currency, multiplier=inst.multiplier,
             required=self._cfg.constitution_required,
             max_age_s=self._cfg.constitution_max_age_s,
             order_ref=req.order_ref,

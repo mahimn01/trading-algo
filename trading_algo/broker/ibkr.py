@@ -130,54 +130,39 @@ class ContractCache:
     def __init__(self, maxsize: int = 500, ttl: float = 3600.0):
         self._maxsize = maxsize
         self._ttl = ttl
-        self._cache: OrderedDict[str, Tuple[Any, float]] = OrderedDict()
+        self._cache: OrderedDict[InstrumentSpec, Tuple[Any, float]] = OrderedDict()
         self._lock = threading.RLock()
         self._hits = 0
         self._misses = 0
 
-    def _make_key(self, instrument: InstrumentSpec) -> str:
-        """Create a unique cache key for an instrument."""
-        parts = [
-            instrument.kind,
-            instrument.symbol,
-            instrument.exchange or "",
-            instrument.currency or "",
-            instrument.expiry or "",
-            str(instrument.strike or ""),
-            instrument.right or "",
-        ]
-        return "|".join(parts)
-
     def get(self, instrument: InstrumentSpec) -> Optional[Any]:
         """Get cached contract if valid."""
-        key = self._make_key(instrument)
         with self._lock:
-            if key not in self._cache:
+            if instrument not in self._cache:
                 self._misses += 1
                 return None
 
-            contract, timestamp = self._cache[key]
+            contract, timestamp = self._cache[instrument]
 
             # Check TTL
             if time.time() - timestamp > self._ttl:
-                del self._cache[key]
+                del self._cache[instrument]
                 self._misses += 1
                 return None
 
             # Move to end (most recently used)
-            self._cache.move_to_end(key)
+            self._cache.move_to_end(instrument)
             self._hits += 1
             return contract
 
     def put(self, instrument: InstrumentSpec, contract: Any) -> None:
         """Cache a qualified contract."""
-        key = self._make_key(instrument)
         with self._lock:
             # Remove oldest if at capacity
             while len(self._cache) >= self._maxsize:
                 self._cache.popitem(last=False)
 
-            self._cache[key] = (contract, time.time())
+            self._cache[instrument] = (contract, time.time())
 
     def clear(self) -> None:
         """Clear the cache."""
@@ -800,6 +785,7 @@ class IBKRBroker:
                 symbol=inst.symbol, kind=inst.kind, side=req.side, quantity=req.quantity,
                 right=inst.right, strike=inst.strike, expiry=inst.expiry, account=req.account,
                 limit_price=req.limit_price, order_type=req.order_type,
+                currency=inst.currency, multiplier=inst.multiplier,
                 required=self.constitution_required, max_age_s=self.constitution_max_age_s,
                 order_ref=req.order_ref,
             )
@@ -878,6 +864,19 @@ class IBKRBroker:
 
         assert_not_halted()
         new_req = validate_order_request(new_req)
+        contract = self._contracts.get(str(order_id))
+
+        if contract is None:
+            trade = self._trades.get(str(order_id)) or _find_trade(self._ib, str(order_id))
+            contract = getattr(trade, "contract", None) if trade else None
+
+        if contract is None:
+            raise KeyError(f"Unknown order_id (no contract cached): {order_id}")
+
+        # The change goes out for the old contract, but all checks look at the one it names
+        if getattr(self._get_qualified_contract(new_req.instrument), "conId", None) != contract.conId:
+            raise ValueError(f"Order {order_id} is for {contract}, and a change can't move it to another contract")
+
         self._require_constitution_clearance(new_req)
 
         self._require_live_confirmation(
@@ -888,14 +887,6 @@ class IBKRBroker:
             f"{f' limit={new_req.limit_price}' if new_req.limit_price else ''}"
             f"{f' stop={new_req.stop_price}' if new_req.stop_price else ''}",
         )
-        contract = self._contracts.get(str(order_id))
-
-        if contract is None:
-            trade = self._trades.get(str(order_id)) or _find_trade(self._ib, str(order_id))
-            contract = getattr(trade, "contract", None) if trade else None
-
-        if contract is None:
-            raise KeyError(f"Unknown order_id (no contract cached): {order_id}")
 
         try:
             oid_int = int(str(order_id))

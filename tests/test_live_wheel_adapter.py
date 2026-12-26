@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from itertools import cycle
@@ -212,3 +213,23 @@ def test_the_engine_shows_the_account_except_in_a_dry_run(dry_run: bool) -> None
     broker.set_positions(held)
     Engine(broker, TradingConfig(broker="sim", dry_run=dry_run), strategy, default_risk_manager()).run_once()
     assert strategy.positions == (None if dry_run else held)
+
+
+@pytest.mark.parametrize("calls", [0, 1])
+def test_with_the_limits_it_runs_with_it_never_sells_an_option(
+    calls: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The README says so. But one call in the account was enough to make room for the sale of a put."""
+    caplog.set_level("ERROR")
+    now = datetime(2026, 1, 6, tzinfo=timezone.utc)  # Monday evening in New York
+    call = InstrumentSpec("OPT", "SOFI", expiry="20300118", right="C", strike=15.0)
+    broker = SimBroker()
+    broker.set_positions([Position("SIM", call, 1, None, 0.0)] * calls)
+    engine = Engine(broker, TradingConfig(broker="sim", dry_run=False), Account().adapter, default_risk_manager())
+    monkeypatch.setattr(time, "time", lambda: now.timestamp())
+    for price in CHOPPY:
+        broker.set_market_data(SHARES, last=price)
+        engine.run_once()
+        now += timedelta(days=1)
+    assert "short position" in caplog.text
+    assert broker.orders == []

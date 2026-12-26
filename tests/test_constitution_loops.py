@@ -20,17 +20,21 @@ from unittest.mock import MagicMock
 import pytest
 
 import run
+from trading_algo import ibkr_tool
 from trading_algo.autorun import AutoRunner
-from trading_algo.broker.base import OrderRequest, Position
+from trading_algo.broker.base import OrderRequest
 from trading_algo.broker.ibkr import IBKRBroker
 from trading_algo.broker.sim import SimBroker
 from trading_algo.config import IBKRConfig, TradingConfig
 from trading_algo.constitution import ConstitutionViolation
-from trading_algo.constitution_live import check_loop_order
+from trading_algo.constitution_live import (
+    _make_gateway_providers, _make_usd_rate, _positions_as_base, check_loop_order,
+)
 from trading_algo.engine import Engine
 from trading_algo.instruments import InstrumentSpec
 from trading_algo.llm.config import LLMConfig
 from trading_algo.llm.trader import LLMTrader
+from trading_algo.multi_strategy import live
 from trading_algo.multi_strategy.controller import MultiStrategyController
 from trading_algo.multi_strategy.protocol import StrategySignal
 from trading_algo.orchestrator.types import OrchestratorSignal, TradeType
@@ -49,8 +53,8 @@ SHORT_PUT = OrderRequest(
 )
 
 
-def contract(kind: str, symbol: str, **option: object) -> SimpleNamespace:
-    return SimpleNamespace(secType=kind, symbol=symbol, currency="USD", **option)
+def contract(kind: str, symbol: str, currency: str = "USD", **option: object) -> SimpleNamespace:
+    return SimpleNamespace(secType=kind, symbol=symbol, currency=currency, **option)
 
 
 def held(contract: SimpleNamespace, quantity: float, account: str = "DU1") -> SimpleNamespace:
@@ -58,9 +62,9 @@ def held(contract: SimpleNamespace, quantity: float, account: str = "DU1") -> Si
 
 
 def quote(contract: SimpleNamespace) -> SimpleNamespace:
-    """Every stock costs $100, and every option $2 with a delta of -0.25."""
+    """Every stock costs $100, every option $2 with a delta of -0.25, and a Canadian dollar 70 cents."""
     greeks = SimpleNamespace(delta=-0.25, impliedVol=0.3, optPrice=2.0, undPrice=100.0)
-    price = 2.0 if contract.secType == "OPT" else 100.0
+    price = {"OPT": 2.0, "CASH": 0.7}.get(contract.secType, 100.0)
     return SimpleNamespace(
         last=price, close=price, bid=price, ask=price, marketPrice=lambda: price,
         modelGreeks=greeks if contract.secType == "OPT" else None,
@@ -87,9 +91,9 @@ def session(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(time, "time", lambda: real_time() + sum(waited))
 
     ib_async = ModuleType("ib_async")
-    ib_async.Stock = lambda symbol, *listing: contract("STK", symbol)
-    ib_async.Option = lambda symbol, *terms, currency: contract("OPT", symbol)
-    ib_async.Forex = MagicMock()
+    ib_async.Stock = lambda symbol, exchange, currency: contract("STK", symbol, currency)
+    ib_async.Option = lambda symbol, *terms, multiplier, currency: contract("OPT", symbol, currency, multiplier=multiplier)
+    ib_async.Forex = lambda pair: contract("CASH", pair)
     monkeypatch.setitem(sys.modules, "ib_async", ib_async)
     monkeypatch.delenv("IBKR_ACCOUNT", raising=False)
     monkeypatch.delenv("TRADING_TFSA_ACCOUNTS", raising=False)
@@ -107,8 +111,10 @@ def cfg(tmp_path: Path) -> TradingConfig:
 @pytest.fixture
 def broker(session: MagicMock, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch) -> IBKRBroker:
     """A connected broker that wants a passed check, as the settings say."""
+    factories = MagicMock()  # the same ones after a new connection, so a contract stays the same
+
     def connect(broker: IBKRBroker) -> None:
-        broker._ib, broker._factories = session, MagicMock()
+        broker._ib, broker._factories = session, factories
 
     monkeypatch.setattr(IBKRBroker, "connect", connect)
     broker = IBKRBroker(IBKRConfig(), constitution_required=True, db_path=cfg.db_path)
@@ -152,7 +158,8 @@ def ai_trader(
 def ai_trader_changing_an_order(
     broker: IBKRBroker, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("trading_algo.broker.ibkr._find_trade", lambda ib, order_id: MagicMock())
+    order = MagicMock(contract=broker._factories.Stock.return_value)
+    monkeypatch.setattr("trading_algo.broker.ibkr._find_trade", lambda ib, order_id: order)
     ai_trader(broker, cfg, monkeypatch, action="MODIFY")
 
 
@@ -162,7 +169,9 @@ def run_py(broker: IBKRBroker, cfg: TradingConfig, monkeypatch: pytest.MonkeyPat
         "AAPL", datetime(2026, 1, 5), action, TradeType.MOMENTUM_CONTINUATION, 0.01, 1.0, entry_price=100.0)})
 
 
-def run_py_multi_strategy(broker: IBKRBroker, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+def run_py_multi_strategy(
+    broker: IBKRBroker, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch, direction: int = -1, weight: float = 0.01,
+) -> None:
     class DuringMarketHours(datetime):
         @classmethod
         def now(cls, tz: object = None) -> datetime:
@@ -172,8 +181,12 @@ def run_py_multi_strategy(broker: IBKRBroker, cfg: TradingConfig, monkeypatch: p
         if seconds == 1:  # between two passes, not while loading old prices
             raise StopLoop
 
+    if any(p.instrument.symbol == "AAPL" for p in broker.get_positions()):  # it sells only what it bought itself
+        (live.FOLDER / "multi_strategy_DU1.json").write_text('{"holdings": {"AAPL": {"shares": 10, "going_to": 10}}}')
+    broker._ib.reqHistoricalData.return_value = [SimpleNamespace(
+        date=datetime(2026, 1, 5, 9, 30), open=100.0, high=100.0, low=100.0, close=100.0, volume=1000)]
     monkeypatch.setattr(MultiStrategyController, "generate_signals", lambda *args: [StrategySignal(
-        "A", "AAPL", -1, target_weight=0.01, confidence=1.0, entry_price=100.0, stop_loss=105.0, take_profit=90.0)])
+        "A", "AAPL", direction, target_weight=weight, confidence=1.0)])
     monkeypatch.setattr(run, "_make_broker", lambda kind, cfg: broker)
     monkeypatch.setattr(run, "datetime", DuringMarketHours)
     monkeypatch.setattr(run.time, "sleep", sleep)
@@ -190,12 +203,10 @@ def momentum(broker: IBKRBroker, cfg: TradingConfig, monkeypatch: pytest.MonkeyP
 
 
 SellTen = Callable[[IBKRBroker, TradingConfig, pytest.MonkeyPatch], None]
-every_loop = pytest.mark.parametrize("sell_ten", [
-    engine, autorunner, ai_trader, ai_trader_changing_an_order, run_py, run_py_multi_strategy, momentum,
-])
+NAMES_NO_EXIT = [engine, autorunner, ai_trader, ai_trader_changing_an_order, run_py, momentum]
 
 
-@every_loop
+@pytest.mark.parametrize("sell_ten", [*NAMES_NO_EXIT, run_py_multi_strategy])
 def test_loop_sends_an_order_that_passes(
     sell_ten: SellTen, broker: IBKRBroker, session: MagicMock, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -205,7 +216,7 @@ def test_loop_sends_an_order_that_passes(
     assert session.placeOrder.call_args.args[1].account == "DU1"  # the account it was checked for
 
 
-@every_loop
+@pytest.mark.parametrize("sell_ten", NAMES_NO_EXIT)
 def test_loop_refuses_an_order_and_says_why(
     sell_ten: SellTen, broker: IBKRBroker, session: MagicMock, cfg: TradingConfig,
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
@@ -215,6 +226,25 @@ def test_loop_refuses_an_order_and_says_why(
     sell_ten(broker, cfg, monkeypatch)
     session.placeOrder.assert_not_called()
     assert "W5_written_exit" in caplog.text + capsys.readouterr().out
+
+
+def test_run_py_multi_strategy_can_open_a_position(
+    broker: IBKRBroker, session: MagicMock, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It closes what no strategy asks for any more, and that is the exit it names."""
+    run_py_multi_strategy(broker, cfg, monkeypatch)
+    session.placeOrder.assert_called_once()
+
+
+def test_run_py_multi_strategy_refuses_an_order_and_says_why(
+    broker: IBKRBroker, session: MagicMock, cfg: TradingConfig,
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No more than half the account in one theme. $45,000 of the $100,000 is in tech already."""
+    session.positions.return_value = [held(contract("STK", "NVDA"), 450)]
+    run_py_multi_strategy(broker, cfg, monkeypatch, direction=1, weight=0.06)
+    session.placeOrder.assert_not_called()
+    assert "C1_factor_cap" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("action", ["buy", "short"])
@@ -245,6 +275,93 @@ def test_broker_takes_a_checked_order_once(broker: IBKRBroker, session: MagicMoc
     with pytest.raises(ConstitutionViolation, match="already used"):
         broker.place_order(replace(order, order_ref="another order"))
     session.placeOrder.assert_called_once()
+
+
+def test_a_change_needs_a_check_of_its_own(broker: IBKRBroker, session: MagicMock, cfg: TradingConfig) -> None:
+    order = check_loop_order(broker, replace(BUY, order_type="LMT", limit_price=99.0), cfg, written_exit="20% trail")
+    order_id = broker.place_order(order).order_id
+    higher = replace(order, limit_price=101.0)
+    with pytest.raises(ConstitutionViolation, match="no fresh"):
+        broker.modify_order(order_id, higher)
+    broker.modify_order(order_id, check_loop_order(broker, higher, cfg, written_exit="20% trail"))
+    assert session.placeOrder.call_count == 2
+
+
+@pytest.mark.parametrize(("multiplier", "closes"), [("10", True), ("100", False)])
+def test_the_rules_see_which_option_the_account_holds(
+    multiplier: str, closes: bool, broker: IBKRBroker, session: MagicMock, cfg: TradingConfig,
+) -> None:
+    """It has a put on 10 shares. Selling that one closes it, and an order that only closes needs no written exit."""
+    put = contract("OPT", "AAPL", lastTradeDateOrContractMonth=SHORT_PUT.instrument.expiry, right="P", strike=95.0, multiplier="10")
+    session.positions.return_value = [held(put, 1)]
+    order = replace(SHORT_PUT, instrument=replace(SHORT_PUT.instrument, multiplier=multiplier))
+    if closes:
+        check_loop_order(broker, order, cfg)
+    else:
+        with pytest.raises(ConstitutionViolation, match="W5_written_exit"):
+            check_loop_order(broker, order, cfg)
+
+
+@pytest.mark.parametrize(("order", "other"), [
+    (replace(BUY, instrument=replace(AAPL, currency="CAD")), {"currency": "USD"}),
+    (replace(SHORT_PUT, instrument=replace(SHORT_PUT.instrument, multiplier="10")), {"multiplier": "100"}),
+], ids=["currency", "multiplier"])
+def test_a_passed_check_only_counts_for_the_same_contract(
+    order: OrderRequest, other: dict[str, str], broker: IBKRBroker, session: MagicMock, cfg: TradingConfig,
+) -> None:
+    checked = check_loop_order(broker, order, cfg, written_exit="20% trail")
+    with pytest.raises(ConstitutionViolation, match="no fresh"):
+        broker.place_order(replace(checked, instrument=replace(checked.instrument, **other)))
+    broker.place_order(checked)
+    session.placeOrder.assert_called_once()
+
+
+@pytest.mark.parametrize(("order", "terms"), [
+    ("--symbol NVDA --side BUY --qty 10 --type MKT", "--currency CAD"),
+    ("--symbol AAPL --kind OPT --right P --strike 95 --side SELL --qty 1 --type LMT --limit-price 2 "
+     f"--expiry {SHORT_PUT.instrument.expiry}", "--multiplier 10"),
+], ids=["currency", "multiplier"])
+def test_the_place_command_takes_what_constitution_check_has_passed(
+    order: str, terms: str, session: MagicMock, cfg: TradingConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check of a Canadian receipt says nothing about the US stock with the same symbol."""
+    def command(words: str) -> int:
+        args = ibkr_tool.build_parser().parse_args(f"{words} {order}".split())
+        return args.func(args)
+
+    monkeypatch.setattr(ibkr_tool, "_connect", lambda args: session)
+    monkeypatch.setattr(ibkr_tool, "_connect_readonly", lambda args: session)
+    monkeypatch.setattr(ibkr_tool, "_wait_for_order_ack", lambda *order, timeout: True)
+    monkeypatch.setattr(ibkr_tool, "_order_dict", lambda trade: {})
+    monkeypatch.setenv("TRADING_CONSTITUTION_REQUIRED", "true")
+    monkeypatch.setenv("TRADING_DB_PATH", cfg.db_path)
+    assert command(f"constitution-check {terms} --written-exit half") == 0
+    with pytest.raises(ConstitutionViolation, match="no fresh"):
+        command("place --yes")
+    assert command(f"place --yes {terms}") == 0
+    session.placeOrder.assert_called_once()
+
+
+def test_prices_are_looked_up_for_the_same_contract(session: MagicMock) -> None:
+    """In US dollars, whatever the currency. A future can have the same symbol as a stock too."""
+    put = contract("OPT", "NVDA", lastTradeDateOrContractMonth="20270115", right="P", strike=95.0, multiplier="10")
+    session.positions.return_value = [held(c, 1) for c in (contract("STK", "NVDA"), contract("STK", "NVDA", "CAD"), put)]
+    session.reqMktData.side_effect = lambda asked, *options: (
+        SimpleNamespace(last=50.0) if asked.secType == "STK" and asked.currency == "CAD" else quote(asked))
+    positions, contracts = _positions_as_base(session)
+    greeks_of, price_of = _make_gateway_providers(
+        session, wait=8.0, contract_map=contracts, usd_rate=_make_usd_rate(session))
+
+    assert [price_of(position.instrument) for position in positions[:2]] == pytest.approx([100.0, 35.0])
+    assert price_of(InstrumentSpec(kind="STK", symbol="AAPL", currency="CAD")) == pytest.approx(35.0)
+    assert price_of(InstrumentSpec(kind="FUT", symbol="NVDA", exchange="CME", expiry="20270115")) is None
+
+    asked_before = session.reqMktData.call_count
+    assert greeks_of(positions[2].instrument).opt_price == 2.0  # already loaded with the positions
+    assert session.reqMktData.call_count == asked_before
+    for word, other in (("multiplier", "100"), ("currency", "CAD")):
+        greeks_of(replace(positions[2].instrument, **{word: other}))
+        assert getattr(session.reqMktData.call_args.args[0], word) == other
 
 
 @pytest.mark.parametrize(("quantity", "allowed"), [(40, True), (60, False)])
@@ -333,10 +450,12 @@ def test_check_is_skipped_when_off_or_nothing_is_sent(
 def test_simulator_uses_its_own_account_and_prices(cfg: TradingConfig, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("WARNING")
     sim = SimBroker()
-    loop = Engine(broker=sim, config=replace(cfg, broker="sim"), strategy=SELLER, risk=MagicMock())
-    sim.set_positions([Position(account="SIM", instrument=AAPL, quantity=10, avg_cost=90.0, timestamp_epoch_s=0)])
+    stock = replace(AAPL, currency="CAD")
+    buyer = SimpleNamespace(name="buyer", on_tick=lambda ctx: [
+        TradeIntent(instrument=stock, side="BUY", quantity=10, written_exit="20% trail")])
+    loop = Engine(broker=sim, config=replace(cfg, broker="sim"), strategy=buyer, risk=MagicMock())
     loop.run_once()
     assert "trade_spot" in caplog.text
-    sim.set_market_data(AAPL, last=100.0)
+    sim.set_market_data(stock, last=100.0)
     loop.run_once()
     assert len(sim.orders) == 1

@@ -19,6 +19,7 @@ import pytest
 
 import run
 from trading_algo import autorun, cli
+from trading_algo.broker.base import AccountSnapshot, Bar
 from trading_algo.broker.ibkr import IBKRBroker
 from trading_algo.broker.sim import SimBroker
 from trading_algo.config import TradingConfig
@@ -214,12 +215,14 @@ def place_order(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         if seconds == 1:  # between two passes, not while loading old prices
             raise OnePass
 
-    bar = SimpleNamespace(timestamp_epoch_s=0, open=100.0, high=100.0, low=100.0, close=100.0, volume=1000)
+    bar = Bar(datetime(2026, 1, 5, 9, 50).timestamp(), 100.0, 100.0, 100.0, 100.0, 1000)
     for name, value in {
         "connect": None,
         "disconnect": None,
-        "get_account_snapshot": MagicMock(values={"NetLiquidation": 100_000.0}),
+        "get_account_snapshot": AccountSnapshot("DU1", {"NetLiquidation": 100_000.0}, 0),
         "get_historical_bars": [bar],
+        "get_positions": [],
+        "list_open_order_statuses": [],
         "place_order": MagicMock(order_id="1", status="Submitted"),
     }.items():
         monkeypatch.setattr(IBKRBroker, name, MagicMock(return_value=value))

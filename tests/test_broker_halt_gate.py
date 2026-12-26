@@ -34,7 +34,7 @@ def broker() -> IBKRBroker:
     broker._ib = MagicMock()
     broker._factories = MagicMock()
     broker._ib.placeOrder.return_value.orderStatus.status = "Submitted"
-    broker._contracts["1"] = MagicMock()
+    broker._contracts["1"] = broker._ib.qualifyContracts.return_value[0]  # order 1 is for the same stock
     return broker
 
 

@@ -6,7 +6,9 @@ the real two-process flow."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -82,6 +84,28 @@ def test_opt_limit_clearance_roundtrip_and_reprice_refused(tmp_path):
                             limit_price=0.50, account="U1234567")
         with pytest.raises(ConstitutionViolation):
             oms.submit(req2)
+    finally:
+        oms.close()
+
+
+@pytest.mark.parametrize("contract, other", [
+    (InstrumentSpec("STK", "NVDA", currency="CAD"), {"currency": "USD"}),
+    (InstrumentSpec("OPT", "NVDA", right="P", strike=95.0, expiry=_future_expiry(), multiplier="10"), {"multiplier": "100"}),
+], ids=["currency", "multiplier"])
+def test_clearance_is_for_one_currency_and_one_multiplier(contract: InstrumentSpec, other: dict[str, str], tmp_path: Path) -> None:
+    db = str(tmp_path / "trading.sqlite3")
+    _write_via_gate(db, ProposedOrderInput(
+        symbol=contract.symbol, kind=contract.kind, side="BUY", quantity=1, account="U1234567",
+        right=contract.right, strike=contract.strike, expiry=contract.expiry,
+        currency=contract.currency, multiplier=contract.multiplier, written_exit="20% trail"),
+        spot_provider=lambda stock: 100.0,
+        greeks_provider=lambda option: OptionGreeks(delta=-0.28, iv=0.2, opt_price=2.0, und_price=100.0))
+    order = OrderRequest(instrument=contract, side="BUY", quantity=1, account="U1234567")
+    oms = _oms(db)
+    try:
+        with pytest.raises(ConstitutionViolation, match="no fresh"):
+            oms.submit(replace(order, instrument=replace(contract, **other)))
+        assert oms.submit(order).status
     finally:
         oms.close()
 

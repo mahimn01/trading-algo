@@ -86,6 +86,45 @@ date and short SHA.
   `validation_reports/` always had this right.
 - The ten-year report says "NO EDGE" when the Sharpe ratio it compares with
   isn't above zero. It used to say "ACCEPTABLE" and "ROBUST".
+- `run.py --multi-strategy` brings the account to what its strategies want.
+  It used to send the full order again each time a strategy repeated a wish,
+  and it never closed a position. Now it sends the difference, sells what no
+  strategy asks for any more, and sends a closing order again if it was
+  refused. It lists the shares it bought in
+  `data/multi_strategy_<account>.json` and leaves all others alone. The
+  strategies are asked when a 5-minute bar ends, as in the backtest, and
+  those that count days get two years of daily prices at the start. After a
+  restart it keeps a stock whose old prices are missing, or whose order is
+  held back by the limit on the day's loss or on all positions together. A
+  strategy's own limit on the number of stocks can still push one out. While
+  a strategy fails, it keeps the stocks that no other strategy asks for.
+- An order that only makes a position smaller passes the limits in `risk.py`
+  and the 16 written rules. After a day with a big loss a trading loop
+  couldn't sell what was losing. A missing price stopped a sale too. The
+  controller also stayed silent for the rest of such a day. Now it still lets
+  positions be closed.
+- The limit against short positions in `risk.py` looks at the contract that is
+  sold. It used to add up all options on the same stock, so a call you own made
+  room for the sale of a put. A purchase no longer counts as a short sale.
+- The 16 written rules and the stored check also compare the currency and an
+  option's multiplier. Shares in Toronto used to cover the sale of shares with
+  the same symbol in New York, and a check for one counted for the other. The
+  price for a new order comes from its own listing, converted to US dollars.
+- A change of an order has to name the same contract as the order. The checks
+  looked at the stock that the change named, but it went out for the stock of
+  the old order. In `llm-run`, a change also has to pass the limits in
+  `risk.py`, which it used to skip.
+- An order for an option on 10 shares can't go out as one on 100 shares any
+  more. The list of contracts that the program had already looked up didn't
+  tell the two apart if everything else was the same.
+- In a combined order, a sold option only counts as part of a spread if the
+  same order buys enough options to protect it. Any bought option of the same
+  kind used to be enough, even one that expires earlier or only closes an old
+  position. The same option can't be in two legs any more, and a ratio has to
+  be 1 or more.
+- The rule against more than half the account in one theme takes a closed
+  position off the side it was on. Selling a put you own used to count as a
+  new bet on rising prices.
 - When a strategy stops naming a stock, the stock is sold. The controller took
   silence for "no change", and most strategies never say when they are done
   with a stock, so it stayed until something else sold it. The Orchestrator,

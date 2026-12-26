@@ -18,6 +18,7 @@ __pycache__/
 data/audit/
 data/HALTED
 data/idempotency.sqlite*
+data/multi_strategy_*
 
 # Local logs
 logs/

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
 import unittest
 from dataclasses import dataclass
+
+import pytest
 
 from trading_algo.broker.base import (
     AccountSnapshot,
@@ -175,3 +178,25 @@ class TestLLMTrader(unittest.TestCase):
             trader.run_once()
             self.assertEqual(broker.cancelled, 1)
 
+
+@pytest.mark.parametrize(("action", "side", "quantity", "filled", "sent"), [
+    ("PLACE", "SELL", 40, 60.0, 1), ("PLACE", "BUY", 40, 60.0, 0), ("MODIFY", "SELL", 100, 60.0, 1), ("MODIFY", "BUY", 100, 60.0, 0),
+    ("MODIFY", "SELL", 100, None, 0), ("MODIFY", "SELL", 40, None, 1)])
+def test_new_and_changed_orders_meet_the_limits(action: str, side: str, quantity: int, filled: float | None, sent: int) -> None:
+    """The limit is 10 shares per order, and the account holds 40. Order 1 is for 100, and 60 of them are traded.
+
+    So a new sale of 40 only closes, and so does the rest of a sale of 100. If nobody knows how many are traded, all count.
+    """
+    stock = InstrumentSpec(kind="STK", symbol="AAPL")
+    broker = _FakeBroker(connected=True)
+    broker.get_positions = lambda: [Position("SIM", stock, 40.0, 100.0, 0.0)]
+    broker._statuses["1"] = OrderStatus("1", "Submitted", filled=filled, remaining=40.0, avg_fill_price=100.0)
+    order = {"instrument": {"kind": "STK", "symbol": "AAPL"}, "side": side, "qty": quantity, "type": "LMT", "limit_price": 99}
+    LLMTrader(
+        broker=broker,
+        trading=TradingConfig(broker="sim", dry_run=False),
+        llm=LLMConfig(enabled=True, provider="gemini", gemini_api_key="test", allowed_symbols_csv="AAPL", max_qty=100.0),
+        client=_FakeLLM([json.dumps({"decisions": [{"action": action, "order_id": "1", "order": order}]})]),
+        risk=RiskManager(RiskLimits(max_order_quantity=10.0)),
+    ).run_once()
+    assert broker.placed + broker.modified == sent

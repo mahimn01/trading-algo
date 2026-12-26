@@ -88,7 +88,7 @@ The whole system is worthless if the backtests lie, so it got a lot of attention
 
 It gets tested too. [`fraud_detection.py`](crypto_alpha/scripts/fraud_detection.py) replaces the crypto signals with coin flips, which should make nothing, and doubles the costs, which should hurt. If the coin flips make money or the extra costs don't hurt, the backtester is lying. It also reverses every trade, which should lose money if the strategies are any good.
 
-Three of the stock strategies can also be run on NautilusTrader, a separate engine. On a single stock, with slippage turned off, the two agree trade for trade, leaving out trades of less than one share. For Apple from 2016 to 2026 that was 1,263 trades ([changelog](CHANGELOG.md)). Runs with several stocks haven't been compared yet.
+Three of the stock strategies can also be run on NautilusTrader, a separate engine. On a single stock, with slippage turned off, the two agree trade for trade. For Apple from April 2016 to April 2026 that was 1,585 trades with momentum and 1,158 with flow pressure ([changelog](CHANGELOG.md)). Runs with several stocks haven't been compared yet.
 
 ## Install
 
@@ -147,20 +147,35 @@ I keep IB Gateway running with IBC, which restarts it at 23:55 every night so th
 
 ## Known issues
 
-- `wheel-live` can't sell anything at the moment. It makes its money by selling options, and the default limits in `trading_algo/risk.py` refuse every sale that leaves you short.
+### Trading
+
+- `wheel-live` can't sell options, so it never trades. The default limits in `trading_algo/risk.py` refuse every order that leaves you short. That stays, because my own rules for selling options are stricter than what this loop checks.
 - `wheel-live` can't see whether an order was filled. So on the evening of every trading day it compares your account with what it thinks it holds. While the two differ it sells nothing, and it only buys back an option that the account really has. It sends that order once. If it doesn't fill, buy the option back yourself. Compare your positions at Interactive Brokers after every order.
 - `wheel-live` doesn't reconnect after it loses IB Gateway, and the nightly restart probably cuts it off every time (not tested). When you start `wheel-live` again it has forgotten what it holds, and it needs 30 trading days of prices before its first order.
-- `run.py --multi-strategy` sends the full order again each time a strategy repeats its signal, and it never closes a position. Use it only with `--dry-run`.
-- Position limits per strategy don't do anything, because the controller never fills in `_strategy_positions`. Filling it in isn't enough. Most of the strategies never say when they are done with a stock, so in a test with a limit of three the strategy stayed stuck in its first three stocks.
-- The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, and loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices.
-- The prices for the ten-year test miss almost every Wednesday afternoon. The download script asked for the wrong hours. It is fixed, but the prices haven't been downloaded again.
-- Pairs, momentum, cross-asset, flow pressure and reversal were written for one price a day. The ten-year test and `run.py --multi-strategy` give them one every five minutes, so what they count as a day is five minutes long. The ten-year test also asks its strategies mostly at 09:30 and never after 15:20, so the Orchestrator can't sell at 15:55 as it does in `run.py`.
-- When two strategies want different sizes of the same stock at different times, only the last one counts. Their wishes aren't added up. When the Orchestrator sells a stock, it sells the other strategies' shares too.
+- `run.py --multi-strategy` has only been tried with a pretend broker and the prices of ten real days. It hasn't sent an order to Interactive Brokers yet.
+- The strategies in `run.py --multi-strategy` forget their open trades when the program ends in the evening. So the next morning it sells everything they wouldn't buy again. When the market closes at 13:00, stocks that should be sold at 15:55 also stay until the next start.
+- `run.py --multi-strategy` knows how many shares it bought, but not which ones are yours. So don't trade the same stocks by hand in that account, because it could sell your shares. If the number changes without it, through a trade of yours or a stock split, it leaves that stock alone until the number fits again. To take the stock over, first stop the program and check at Interactive Brokers that it has no open order for it. Then delete the stock from `data/multi_strategy_<account>.json`, and only then sell the shares. Otherwise both of you could sell them. Until you do this, the program's limits still count the old position.
+- `run.py --multi-strategy` can send a sale twice if it is killed right after sending an order, or if Interactive Brokers shows an order or the new number of shares late. The account is then short that stock. So after a crash, look at Interactive Brokers for orders that are still open. Cancel them or wait until they are done before you start the program again. If the account is already short, stop the program, delete the stock from the file above and buy the shares back.
+- `run.py` takes the account's value for US dollars. In an account kept in another currency, such as Canadian dollars, its positions get the wrong size. `--max-position` still caps each of them, at $10,000 unless you change it.
+
+### Backtests
+
+- The prices for the ten-year test miss almost every Wednesday afternoon. The download script asked for the wrong hours. It is fixed, but the prices haven't been downloaded again. The Orchestrator has to sell at 15:55, so the test doesn't let it trade on a day without that price. With the half days that makes 535 of 2,551 days.
+- Cash earns no interest in the stock backtests, so their Sharpe ratios subtract none.
 - The other stock backtest scripts still charge commission on split-adjusted shares.
 - `backtest_v2`, the newer engine, still fills at the same bar's close unless you set `execution_policy='next_bar_open'`. Without that, results come out too good.
-- ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
+- The crypto backtester has the same three mistakes that are now fixed in the stock one. It also counts the money in an open position as gone, so its limits think that positions are bigger than they are, and it loses part of the profit when a position is cut or turned round. The coin-flip test can't notice that the backtester sees too much, because a coin flip knows nothing about prices. Its results are from March 2026 and older than the last changes to the controller.
 - Crypto funding data has gaps, depending on the exchange it comes from.
+
+### Strategies
+
+- The limit on bought minus sold-short positions (`max_net_exposure`) isn't enforced.
+- The opening range strategy (ORB) needs 1-minute bars. `run.py --multi-strategy` gives it 5-minute bars, and with those it never trades.
+- The Orchestrator's model of the market phase learns once, from its first prices, and never again. Its average price by volume (VWAP) covers the last 500 bars. It should start again every morning.
+- Pairs picks two stocks because they move together. It never tests whether the distance between them comes back, although it lives from that.
+- Cross-asset has rules for when to sell that nothing calls. It sells when its signal is gone.
 - Trailing stops are off. They lowered the Sharpe ratio in every setup I tested, but that was before the stock backtester was fixed.
+- ATLAS training and two of the tests need the R3000 dataset, which isn't in the repo.
 
 ## Docs
 

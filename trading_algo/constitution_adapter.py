@@ -14,13 +14,15 @@ Design rules (enterprise):
   * The gate is FAIL-CLOSED: `EnrichmentMeta.complete` records whether the
     BLOCK-relevant analytics were actually available, so the transmit site can
     refuse to clear an under-enriched live order.
+  * A position-verified CLOSE always counts as complete, and no rule blocks it.
+    A missing price or a wrong label must never keep a position open.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 
 from trading_algo.broker.base import AccountSnapshot, Broker, Position
@@ -35,7 +37,7 @@ from trading_algo.constitution import (
     factor_for,
     order_key,
 )
-from trading_algo.instruments import InstrumentSpec
+from trading_algo.instruments import InstrumentSpec, same_contract
 from trading_algo.persistence import SqliteStore
 
 OPT_MULTIPLIER = 100.0
@@ -53,7 +55,7 @@ class OptionGreeks:
 
 # Injected so the adapter is testable without IBKR. Return None on any failure.
 GreeksProvider = Callable[[InstrumentSpec], OptionGreeks | None]
-SpotProvider = Callable[[str], float | None]
+SpotProvider = Callable[[InstrumentSpec], float | None]
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,8 @@ class ProposedOrderInput:
     right: str | None = None  # C | P
     strike: float | None = None
     expiry: str | None = None  # YYYYMMDD
+    currency: str | None = None  # None = USD
+    multiplier: str | None = None  # None = 100, for options
     order_type: str = "MKT"
     limit_price: float | None = None
     structure: str | None = None  # short-put | leap-long | pmcc-long | covered-call | roll | close
@@ -82,6 +86,7 @@ class ProposedOrderInput:
             symbol=self.symbol, kind=self.kind, side=self.side, quantity=self.quantity,
             right=self.right, strike=self.strike, expiry=self.expiry, account=self.account,
             limit_price=self.limit_price, order_type=self.order_type,
+            currency=self.currency, multiplier=self.multiplier,
         )
 
 
@@ -146,12 +151,9 @@ def position_views(
                 symbol=sym, kind="OPT", right=(inst.right or "").upper() or None, quantity=qty,
                 factor=factor_for(sym), delta_notional=delta_notional,
                 assignment_cash=assignment, dte=parse_dte(inst.expiry),
-                strike=float(inst.strike) if inst.strike is not None else None,
-                account=(p.account or "").upper() or None,
-                avg_cost=float(p.avg_cost) if p.avg_cost is not None else None,
             ))
         else:
-            spot = _safe_call(spot_provider, sym)
+            spot = _safe_call(spot_provider, inst)
             if spot is None and p.avg_cost is not None:
                 spot = float(p.avg_cost)
             delta_notional = qty * float(spot) if spot is not None else None
@@ -159,8 +161,6 @@ def position_views(
                 symbol=sym, kind=inst.kind, right=None, quantity=qty,
                 factor=factor_for(sym), delta_notional=delta_notional,
                 assignment_cash=None, dte=None,
-                account=(p.account or "").upper() or None,
-                avg_cost=float(p.avg_cost) if p.avg_cost is not None else None,
             ))
     return views
 
@@ -170,84 +170,41 @@ def _net_liq(account: AccountSnapshot) -> float | None:
     return float(nl) if nl is not None and nl > 0 else None
 
 
-def _covering_views(
-    views: list[PositionView], *, symbol: str, kind: str, right: str | None,
-    strike: float | None, dte: int | None, account: str | None,
-) -> list[PositionView]:
-    """Positions in the SAME instrument and the SAME account. Account-scoped:
-    a long in a sibling account (e.g. the TFSA) can NEVER cover a trade in
-    margin — treating it as cover would let a naked short masquerade as a
-    close. Views with no account never cover anything (fail-closed)."""
-    acct = (account or "").strip().upper()
-    if not acct:
+def _held(positions: list[Position], proposed: ProposedOrderInput) -> list[Position]:
+    """The positions in exactly this contract, in the account the order is for.
+
+    What another account holds covers nothing here, or a naked short could pass as a close. Nothing is covered
+    without an account, and neither is a future, because the order doesn't name its exchange.
+    """
+    account, spec = (proposed.account or "").strip().upper(), _spec(proposed)
+    if not account:
         return []
-    same_acct = [v for v in views if v.account is not None and v.account == acct]
-    if kind == "OPT":
-        if right is None or strike is None or dte is None:
-            return []
-        return [
-            v for v in same_acct
-            if v.kind == "OPT" and v.symbol == symbol and v.right == right
-            and v.strike is not None and abs(v.strike - float(strike)) < 1e-9
-            and v.dte is not None and v.dte == dte
-        ]
-    if kind == "STK":
-        return [v for v in same_acct if v.kind == "STK" and v.symbol == symbol]
-    return []  # FUT/FX etc: never positively identified (conservative)
+    return [p for p in positions if (p.account or "").strip().upper() == account and same_contract(p.instrument, spec)]
 
 
-def _detect_closes_long(
-    views: list[PositionView], *, symbol: str, kind: str, right: str | None,
-    strike: float | None, dte: int | None, side: str, quantity: float,
-    account: str | None,
-) -> bool:
-    """SELL != open-short: True when this SELL is fully covered by an existing
-    LONG in the SAME instrument+account. Partial covers stay False
-    (conservative: treated as opening)."""
-    if side != "SELL":
-        return False
-    cover = _covering_views(views, symbol=symbol, kind=kind, right=right,
-                            strike=strike, dte=dte, account=account)
-    long_qty = sum(v.quantity for v in cover if v.quantity > 0)
-    return long_qty >= float(quantity) - 1e-9
-
-
-def _detect_closes_short(
-    views: list[PositionView], *, symbol: str, kind: str, right: str | None,
-    strike: float | None, dte: int | None, side: str, quantity: float,
-    account: str | None,
-) -> bool:
-    """BUY != open-long: True when this BUY is fully covered by an existing
-    SHORT in the SAME instrument+account (buy-to-close). Position-verified —
-    never caller-asserted (this exempts C5's GLD ban, so it must be strict)."""
-    if side != "BUY":
-        return False
-    cover = _covering_views(views, symbol=symbol, kind=kind, right=right,
-                            strike=strike, dte=dte, account=account)
-    short_qty = sum(-v.quantity for v in cover if v.quantity < 0)
-    return short_qty >= float(quantity) - 1e-9
-
-
-def _detect_profitable_close(
-    views: list[PositionView], *, symbol: str, kind: str, right: str | None,
-    strike: float | None, dte: int | None, account: str | None,
-    mark: float | None,
-) -> bool | None:
-    """For a position-verified close of a LONG: is it green (mark > avg_cost)?
-    Only derived for STK where units are unambiguous (IBKR option avg_cost
-    carries multiplier ambiguity); None = unknown -> W6 passes conservatively."""
-    if kind != "STK" or mark is None:
+def _is_profitable(held: list[Position], price: float | None) -> bool | None:
+    """Are these shares worth more than they cost? None = unknown -> W6 passes conservatively."""
+    bought = [p for p in held if p.quantity > 0 and p.avg_cost is not None]
+    if price is None or not bought:
         return None
-    cover = [v for v in _covering_views(views, symbol=symbol, kind=kind, right=right,
-                                        strike=strike, dte=dte, account=account)
-             if v.quantity > 0 and v.avg_cost is not None]
-    if not cover:
-        return None
-    total_qty = sum(v.quantity for v in cover)
-    if total_qty <= 0:
-        return None
-    wavg_cost = sum(v.quantity * v.avg_cost for v in cover) / total_qty
-    return float(mark) > wavg_cost
+    return float(price) > sum(p.quantity * p.avg_cost for p in bought) / sum(p.quantity for p in bought)
+
+
+def is_in_a_spread(sold: ProposedOrderInput, legs: list[ProposedOrderInput], positions: list[Position]) -> bool:
+    """True if the same order buys enough options to limit the loss on this sold one.
+
+    For a put they have to be puts on the same symbol, and they must not expire earlier. A purchase that only
+    closes a position doesn't count: after a roll the old short is gone, and the new one stands alone.
+    """
+    def terms(leg: ProposedOrderInput) -> InstrumentSpec:
+        return replace(_spec(leg), expiry=None, strike=None)
+
+    def opened(leg: ProposedOrderInput) -> float:
+        sign = 1.0 if leg.side.upper() == "BUY" else -1.0
+        closed = max(0.0, -sign * sum(p.quantity for p in _held(positions, leg)))
+        return sign * max(0.0, float(leg.quantity) - closed)
+
+    return sum(opened(leg) for leg in legs if terms(leg) == terms(sold) and leg.expiry >= sold.expiry) >= 0
 
 
 def build_eval_context(
@@ -273,10 +230,10 @@ def build_eval_context(
         missing.append("position_delta_notional")
 
     trade = _build_proposed_trade(
-        proposed, views=views, greeks_provider=greeks_provider,
+        proposed, held=_held(positions, proposed), greeks_provider=greeks_provider,
         spot_provider=spot_provider, missing=missing,
     )
-    complete = not missing
+    complete = not missing or trade.closes_long or trade.closes_short
     ctx = EvalContext(net_liq=net_liq, trade=trade, positions=views)
     return ctx, EnrichmentMeta(produced_at=produced_at, complete=complete, missing=missing)
 
@@ -284,7 +241,7 @@ def build_eval_context(
 def _build_proposed_trade(
     proposed: ProposedOrderInput,
     *,
-    views: list[PositionView],
+    held: list[Position],
     greeks_provider: GreeksProvider | None,
     spot_provider: SpotProvider | None,
     missing: list[str],
@@ -296,25 +253,25 @@ def _build_proposed_trade(
     qty = float(proposed.quantity)
     signed = _signed_contracts(side, qty)
     dte = parse_dte(proposed.expiry) if kind == "OPT" else None
-    # SELL != open-short / BUY != open-long: position-verified, ACCOUNT-SCOPED.
-    detect_kw = dict(views=views, symbol=sym, kind=kind, right=right,
-                     strike=proposed.strike, dte=dte, account=proposed.account)
-    closes_long = _detect_closes_long(side=side, quantity=qty, **detect_kw)
-    closes_short = _detect_closes_short(side=side, quantity=qty, **detect_kw)
+    # SELL != open-short / BUY != open-long: position-verified, never caller-asserted.
+    # An order for more than there is counts as opening.
+    closes_long = side == "SELL" and sum(p.quantity for p in held if p.quantity > 0) >= qty - 1e-9
+    closes_short = side == "BUY" and sum(-p.quantity for p in held if p.quantity < 0) >= qty - 1e-9
+    closes = closes_long or closes_short
     # NORMALIZE structure from primitives — the tag can widen but never narrow
     # the gate: ANY sell-to-open of a put is a short-put (a roll's sell-leg
     # included: "a roll is a NEW trade through the same gate"), regardless of
     # what the caller labeled it. Only the position-verified close is exempt,
-    # and put-credit-spread keeps its own (equally gated) tag.
-    structure = proposed.structure
-    if (kind == "OPT" and side == "SELL" and right == "P" and not closes_long
+    # whatever its label, and put-credit-spread keeps its own (equally gated) tag.
+    structure = "close" if closes else proposed.structure
+    if (kind == "OPT" and side == "SELL" and right == "P" and not closes
             and structure != "put-credit-spread"):
         structure = "short-put"
     common = dict(
         symbol=sym, kind=kind, right=right, side=side,
         quantity=qty, structure=structure, factor=factor_for(sym),
         account=proposed.account, account_type=account_type_for(proposed.account),
-        is_new_program=proposed.is_new_program, written_exit=proposed.written_exit,
+        is_new_program=proposed.is_new_program and not closes, written_exit=proposed.written_exit,
         is_roll=proposed.is_roll, rolled_short_is_working=proposed.rolled_short_is_working,
         rolled_short_breached_within_10d=proposed.rolled_short_breached_within_10d,
         losing_put_close_same_underlying_30d=proposed.losing_put_close_same_underlying_30d,
@@ -332,15 +289,15 @@ def _build_proposed_trade(
         missing.append("trade_kind_unsupported")
 
     if kind != "OPT":
-        spot = _safe_call(spot_provider, sym)
+        spot = _safe_call(spot_provider, _spec(proposed))
         delta_notional = signed * float(spot) if spot is not None else None
         if delta_notional is None:
             missing.append("trade_spot")
-        profitable = _detect_profitable_close(**detect_kw, mark=spot) if closes_long else None
+        profitable = _is_profitable(held, spot) if closes_long else None
         return ProposedTrade(**common, delta_notional=delta_notional,
                              closing_profitable_position=profitable)
 
-    g = _safe_call(greeks_provider, _opt_spec(proposed))
+    g = _safe_call(greeks_provider, _spec(proposed))
     delta = g.delta if g else None
     und = g.und_price if g else None
     opt_price = g.opt_price if g else None
@@ -382,10 +339,12 @@ def _build_proposed_trade(
     )
 
 
-def _opt_spec(proposed: ProposedOrderInput) -> InstrumentSpec:
+def _spec(proposed: ProposedOrderInput) -> InstrumentSpec:
+    kind = proposed.kind.upper()
     return InstrumentSpec(
-        kind="OPT", symbol=proposed.symbol, expiry=proposed.expiry,
-        right=(proposed.right or "").upper() or None, strike=proposed.strike, multiplier="100",
+        kind=kind, symbol=proposed.symbol.upper(), currency=(proposed.currency or "USD").upper(), expiry=proposed.expiry,
+        right=(proposed.right or "").upper() or None, strike=proposed.strike,
+        multiplier=(proposed.multiplier or "100") if kind == "OPT" else None,
     )
 
 

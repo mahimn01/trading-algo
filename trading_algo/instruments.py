@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 
@@ -102,3 +102,15 @@ def validate_instrument(spec: InstrumentSpec) -> InstrumentSpec:
     if not _FX_PAIR_RE.match(spec.symbol):
         raise ValueError("FX symbol must be a 6-letter pair like EURUSD")
     return InstrumentSpec(kind="FX", symbol=spec.symbol, exchange=exchange)
+
+
+def same_contract(a: InstrumentSpec, b: InstrumentSpec) -> bool:
+    """True if both describe the same contract. Only the exchange may differ: an order says SMART, its position NASDAQ.
+
+    A contract that isn't described well enough to compare, such as a future without its exchange, is never the same.
+    SPX and SPXW options with the same terms can't be told apart, because InstrumentSpec has no field for the class.
+    """
+    try:
+        return replace(validate_instrument(a), exchange=None) == replace(validate_instrument(b), exchange=None)
+    except ValueError:
+        return False

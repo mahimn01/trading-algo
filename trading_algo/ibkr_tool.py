@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
@@ -1371,6 +1371,10 @@ def _parse_legs(spec: str) -> list[tuple[str, int, int]]:
         action = action.upper()
         if action not in {"BUY", "SELL"}:
             raise SystemExit(f"bad leg action '{action}' (want BUY|SELL)")
+        if int(con_id) in [other for _, other, _ in legs]:
+            raise SystemExit(f"contract {con_id} is in two legs (want one leg with a ratio)")
+        if int(ratio) < 1:
+            raise SystemExit(f"bad leg ratio '{ratio}' (want 1 or more)")
         legs.append((action, int(con_id), int(ratio)))
     return legs
 
@@ -1396,6 +1400,8 @@ def _resolve_leg_contracts(ib: IB, legs: list[tuple[str, int, int]]) -> list[dic
             "expiry": getattr(c, "lastTradeDateOrContractMonth", "") or None,
             "right": (getattr(c, "right", "") or "").upper() or None,
             "strike": float(c.strike) if getattr(c, "strike", 0) else None,
+            "currency": getattr(c, "currency", "") or None,
+            "multiplier": str(getattr(c, "multiplier", "") or "") or None,
         })
     return out
 
@@ -1480,8 +1486,8 @@ def _check_single(args, *, account, store, shim, greeks_provider, spot_provider)
         quantity=float(args.qty), account=account,
         right=args.right,
         strike=float(args.strike) if args.strike is not None else None,
-        expiry=args.expiry, order_type=args.type,
-        limit_price=args.limit_price,
+        expiry=args.expiry, currency=args.currency, multiplier=args.multiplier,
+        order_type=args.type, limit_price=args.limit_price,
         structure=args.structure, credit=args.credit,
         is_new_program=bool(args.new_program),
         written_exit=args.written_exit,
@@ -1503,14 +1509,24 @@ def _check_combo(ib, args, *, account, store, shim, greeks_provider, spot_provid
     """Per-leg constitution evaluation for a BAG order; ONE verdict persisted
     under the canonical leg-set key. Verdict = worst leg; complete = all legs."""
     from trading_algo.constitution import combo_key, evaluate
-    from trading_algo.constitution_adapter import ProposedOrderInput, build_eval_context
+    from trading_algo.constitution_adapter import ProposedOrderInput, build_eval_context, is_in_a_spread
 
     legs = _parse_legs(args.legs)
     resolved = _resolve_leg_contracts(ib, legs)
+    proposed = []
     for r in resolved:
         r["eff_action"] = _effective_leg_action(args.side, r["action"])
-    has_long_put = any(r["eff_action"] == "BUY" and r["right"] == "P" for r in resolved)
-    has_long_call = any(r["eff_action"] == "BUY" and r["right"] == "C" for r in resolved)
+        losing_30d = None
+        if store is not None:
+            losing_30d = store.recent_losing_put_close(r["symbol"], within_s=30 * 86400)
+        proposed.append(ProposedOrderInput(
+            symbol=r["symbol"], kind=r["kind"], side=r["eff_action"],
+            quantity=float(args.qty) * r["ratio"], account=account,
+            right=r["right"], strike=r["strike"], expiry=r["expiry"],
+            currency=r["currency"], multiplier=r["multiplier"],
+            order_type=args.type, written_exit=args.written_exit, is_roll=bool(args.is_roll),
+            losing_put_close_same_underlying_30d=losing_30d,
+        ))
 
     rank = {"PASS": 0, "WARN": 1, "BLOCK": 2}
     decision = "PASS"
@@ -1519,26 +1535,12 @@ def _check_combo(ib, args, *, account, store, shim, greeks_provider, spot_provid
     checks_out: list[dict] = []
     leg_summary: list[dict] = []
     produced_at = None
-    for i, r in enumerate(resolved):
-        structure = None
+    for i, (r, lp) in enumerate(zip(resolved, proposed)):
         # A short leg PAIRED with a long same-right leg is a defined-risk
         # spread: the naked-put rules (C8 entry gate, assignment caps) don't
         # apply, but TFSA (C6) and the DTE cap (C4) still do.
-        if r["eff_action"] == "SELL" and r["right"] == "P" and has_long_put:
-            structure = "put-credit-spread"
-        elif r["eff_action"] == "SELL" and r["right"] == "C" and has_long_call:
-            structure = "call-credit-spread"
-        losing_30d = None
-        if store is not None:
-            losing_30d = store.recent_losing_put_close(r["symbol"], within_s=30 * 86400)
-        lp = ProposedOrderInput(
-            symbol=r["symbol"], kind=r["kind"], side=r["eff_action"],
-            quantity=float(args.qty) * r["ratio"], account=account,
-            right=r["right"], strike=r["strike"], expiry=r["expiry"],
-            order_type=args.type, structure=structure,
-            written_exit=args.written_exit, is_roll=bool(args.is_roll),
-            losing_put_close_same_underlying_30d=losing_30d,
-        )
+        if lp.side == "SELL" and lp.right and is_in_a_spread(lp, proposed, shim.get_positions()):
+            lp = replace(lp, structure="put-credit-spread" if lp.right == "P" else "call-credit-spread")
         ctx, meta = build_eval_context(shim, lp, greeks_provider=greeks_provider,
                                        spot_provider=spot_provider)
         v = evaluate(ctx)
@@ -1576,6 +1578,7 @@ def _require_family_b_clearance(
     *, symbol: str, kind: str, side: str, qty: float, right: str | None,
     strike: float | None, expiry: str | None, account: str,
     limit_price: float | None, order_type: str, order_ref: str,
+    currency: str | None, multiplier: str | None,
 ) -> None:
     """Family B chokepoint (raw ib.placeOrder path): same fail-closed clearance
     as the OMS/broker sites. No-op unless TRADING_CONSTITUTION_REQUIRED=true."""
@@ -1592,6 +1595,7 @@ def _require_family_b_clearance(
             store, symbol=symbol, kind=kind, side=side, quantity=qty,
             right=right, strike=strike, expiry=expiry, account=account,
             limit_price=limit_price, order_type=order_type,
+            currency=currency, multiplier=multiplier,
             required=True, max_age_s=cfg.constitution_max_age_s,
             order_ref=order_ref,
         )
@@ -1648,6 +1652,7 @@ def cmd_place(args: argparse.Namespace) -> int:
             strike=float(args.strike) if args.strike is not None else None,
             expiry=args.expiry, account=o.account,
             limit_price=args.limit_price, order_type=args.type, order_ref=o.orderRef,
+            currency=args.currency, multiplier=args.multiplier,
         )
         # The steps above can take a while, so look again right before sending.
         assert_not_halted()

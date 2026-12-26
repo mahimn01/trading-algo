@@ -87,9 +87,6 @@ class PositionView:
     delta_notional: float | None  # signed $ delta exposure; None = unknown
     assignment_cash: float | None  # short puts only: strike * 100 * |qty|
     dte: int | None
-    strike: float | None = None  # OPT only; used to match a SELL against a covering long
-    account: str | None = None  # closes_long/closes_short matching is account-scoped
-    avg_cost: float | None = None  # entry cost; used to tag profitable closes (W6)
 
 
 @dataclass(frozen=True)
@@ -211,7 +208,7 @@ def _c1_factor_cap(ctx: EvalContext) -> RuleResult:
     # SIDE-AWARE sleeve arithmetic. Exposure = max(long side, |short side|):
     # a short overlay (covered call) does not manufacture headroom for MORE
     # longs, and a sleeve can't be ratcheted up via sign-flip round trips —
-    # each side faces the cap independently. Net is tracked for the flip guard.
+    # each side faces the cap independently.
     pre_long = 0.0
     pre_short = 0.0
     unknown = False
@@ -225,30 +222,24 @@ def _c1_factor_cap(ctx: EvalContext) -> RuleResult:
             pre_long += p.delta_notional
         else:
             pre_short += p.delta_notional
-    # Side assignment respects position-verified closes: selling shares you own
-    # SHRINKS the long side (it does not create a short); buying back a short
-    # SHRINKS the short side (it does not create a long).
+    # A trade that opens something adds to the side it is on. A position-verified
+    # close takes away from the OTHER side: selling shares you own (d < 0) SHRINKS
+    # the long side, and so does buying back a short put. Buying back a short call
+    # (d > 0) or selling a long put SHRINKS the short side. So a close never grows
+    # either side, and this rule can never block it.
     d = t.delta_notional
+    closes = t.closes_long or t.closes_short
     post_long, post_short = pre_long, pre_short
-    if d >= 0:
-        if t.closes_short:
-            post_short += d
-        else:
-            post_long += d
+    if (d >= 0) != closes:
+        post_long += d
     else:
-        if t.closes_long:
-            post_long += d
-        else:
-            post_short += d
+        post_short += d
     pre_e = max(pre_long, abs(pre_short))
     post_e = max(post_long, abs(post_short))
-    pre_net, post_net = pre_long + pre_short, post_long + post_short
     pct = post_e / nl
     # A trade that does not GROW either side's exposure can never be blocked —
-    # blocking the trim/hedge the cap demands would invert the rule. A NET SIGN
-    # FLIP is not a reduction: it passes through zero into a new exposure.
-    same_side = pre_net == 0.0 or post_net == 0.0 or (pre_net > 0) == (post_net > 0)
-    if post_e <= pre_e and same_side:
+    # blocking the trim/hedge the cap demands would invert the rule.
+    if post_e <= pre_e:
         return RuleResult(
             "C1_factor_cap", "BLOCK", "PASS",
             f"{tgt} {pre_e / nl:.0%} -> {pct:.0%} of NetLiq (not increasing)",
@@ -596,15 +587,19 @@ def order_key(
     right: str | None = None, strike: float | None = None,
     expiry: str | None = None, account: str | None = None,
     limit_price: float | None = None, order_type: str | None = None,
+    currency: str | None = None, multiplier: str | None = None,
 ) -> str:
     """Stable content key over the order PRIMITIVES that exist at BOTH the
     standalone-check site and the transmit site (an OrderRequest carries these;
     `structure` is enrichment-derived and is deliberately excluded). Price IS
     included: the C8 'extrinsic >= 90% of credit' floor is price-dependent, so a
     re-priced order must force a fresh check rather than reuse a stale clearance.
+    So is the currency, because the same symbol can be another security in another one.
     """
     core = {
         "symbol": symbol.upper(), "kind": kind.upper(),
+        "currency": (currency or "USD").upper(),
+        "multiplier": str(multiplier or "100") if kind.upper() == "OPT" else None,
         "right": (right or "").upper() or None,
         "strike": float(strike) if strike is not None else None,
         "expiry": expiry or None, "side": side.upper(),

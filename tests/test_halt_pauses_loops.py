@@ -15,6 +15,7 @@ import pytest
 
 import run
 from trading_algo.autorun import AutoRunner
+from trading_algo.broker.base import AccountSnapshot, Bar
 from trading_algo.broker.sim import SimBroker
 from trading_algo.config import TradingConfig
 from trading_algo.engine import Engine
@@ -111,13 +112,19 @@ def test_run_py_multi_strategy_waits_out_a_halt(monkeypatch: pytest.MonkeyPatch)
         if seconds == 1:  # between two passes, not while loading old prices
             raise StopLoop
 
+    broker = MagicMock()
+    broker.get_account_snapshot.return_value = AccountSnapshot("DU1", {"NetLiquidation": 100_000.0}, 0)
+    broker.get_historical_bars.return_value = [
+        Bar(datetime(2026, 1, 5, 9, 30).timestamp(), 100.0, 100.0, 100.0, 100.0, 1000)]
+
     ask = MagicMock(return_value=[])
     monkeypatch.setattr(MultiStrategyController, "generate_signals", ask)
-    monkeypatch.setattr(run, "_make_broker", MagicMock())
+    monkeypatch.setattr(run, "_make_broker", MagicMock(return_value=broker))
     monkeypatch.setattr(run, "datetime", DuringMarketHours)
     monkeypatch.setattr(run.time, "sleep", sleep)
     monkeypatch.setattr(run.signal, "signal", MagicMock())
-    args = argparse.Namespace(port=4002, aggressive=False, dry_run=True, symbols=["AAPL"], interval=1)
+    args = argparse.Namespace(
+        port=4002, aggressive=False, dry_run=True, symbols=["AAPL"], interval=1, max_position=10_000)
 
     write_halt(reason="test", by="pytest")
     with pytest.raises(StopLoop):
